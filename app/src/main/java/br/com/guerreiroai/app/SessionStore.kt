@@ -13,14 +13,16 @@ data class Session(
     val messages: MutableList<StoredMessage> = mutableListOf()
 )
 
-/** Sessões salvas só neste aparelho, em SharedPreferences (JSON). */
+/** Sessões salvas só neste aparelho, criptografadas com o cofre do Android. */
 object SessionStore {
     private const val PREFS = "guerreiro_sessions"
     private const val KEY = "sessions_json"
 
     fun load(context: Context): MutableList<Session> {
-        val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY, null)
+        val stored = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY, null)
             ?: return mutableListOf()
+        // Versões antigas salvavam em texto comum; aceita os dois formatos.
+        val raw = SecureKeyStore.decryptText(stored) ?: stored
         return try {
             val array = JSONArray(raw)
             MutableList(array.length()) { i ->
@@ -57,6 +59,6 @@ object SessionStore {
             )
         }
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .edit().putString(KEY, array.toString()).apply()
+            .edit().putString(KEY, SecureKeyStore.encryptText(array.toString())).apply()
     }
 }

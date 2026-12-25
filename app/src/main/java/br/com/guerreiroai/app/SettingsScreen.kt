@@ -1,0 +1,209 @@
+package br.com.guerreiroai.app
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
+
+@Composable
+internal fun SettingsScreen(
+    modifier: Modifier,
+    onKeyStateChanged: (Boolean) -> Unit,
+    autoModel: Boolean,
+    onAutoModelChange: (Boolean) -> Unit,
+    manualModel: String,
+    onManualModelChange: (String) -> Unit,
+    onOpenTerminal: () -> Unit
+) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = rememberCoroutineScope()
+    var keyText by remember { mutableStateOf("") }
+    var showKey by remember { mutableStateOf(false) }
+    var saved by remember { mutableStateOf(SecureKeyStore.exists(context)) }
+    var status by remember { mutableStateOf("") }
+    var testing by remember { mutableStateOf(false) }
+
+    LazyColumn(modifier.fillMaxSize().background(Bg).padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        item {
+            Text("Configurações", color = TextMain, fontSize = 23.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 10.dp))
+            Text("Conexão e comportamento do Guerreiro", color = TextMuted, fontSize = 13.sp)
+        }
+        item {
+            SettingsCard(title = "OpenRouter", subtitle = "Sua chave é guardada neste aparelho usando o Android Keystore.") {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(7.dp).background(if (saved) Neon else TextMuted, CircleShape))
+                    Spacer(Modifier.width(8.dp))
+                    Text(if (saved) "Chave salva neste celular" else "Nenhuma chave salva", color = if (saved) Neon else TextMuted, fontSize = 12.sp)
+                }
+                Spacer(Modifier.height(10.dp))
+                BasicTextField(
+                    value = keyText,
+                    onValueChange = { keyText = it },
+                    modifier = Modifier.fillMaxWidth().background(Bg, RoundedCornerShape(10.dp)).border(1.dp, Border, RoundedCornerShape(10.dp)).padding(13.dp),
+                    textStyle = TextStyle(color = TextMain, fontSize = 13.sp),
+                    singleLine = true,
+                    visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
+                    decorationBox = { inner ->
+                        Box {
+                            if (keyText.isEmpty()) Text(if (saved) "Cole uma nova chave para substituir" else "sk-or-v1-...", color = TextMuted, fontSize = 13.sp)
+                            inner()
+                        }
+                    }
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = { showKey = !showKey }) {
+                        Icon(if (showKey) Icons.Default.VisibilityOff else Icons.Default.Visibility, contentDescription = null, tint = TextMuted)
+                        Spacer(Modifier.width(5.dp))
+                        Text(if (showKey) "Ocultar" else "Mostrar", color = TextMuted)
+                    }
+                    Spacer(Modifier.weight(1f))
+                    OutlinedButton(onClick = {
+                        SecureKeyStore.delete(context); keyText = ""; saved = false; onKeyStateChanged(false); status = "Chave removida deste aparelho."
+                    }) {
+                        Icon(Icons.Default.DeleteOutline, contentDescription = null, tint = TextMuted)
+                        Text(" Remover", color = TextMuted)
+                    }
+                }
+                Button(
+                    onClick = {
+                        try {
+                            SecureKeyStore.save(context, keyText)
+                            keyText = ""
+                            saved = true
+                            onKeyStateChanged(true)
+                            status = "Chave criptografada e salva neste celular."
+                        } catch (e: Exception) { status = e.message ?: "Não foi possível salvar a chave." }
+                    },
+                    enabled = keyText.isNotBlank(),
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.buttonColors(containerColor = Neon, contentColor = Bg)
+                ) { Text("Salvar chave", fontWeight = FontWeight.Bold) }
+                OutlinedButton(
+                    onClick = {
+                        val key = SecureKeyStore.read(context)
+                        if (key.isNullOrBlank()) status = "Salve a chave antes de testar."
+                        else {
+                            testing = true; status = "Testando conexão..."
+                            scope.launch {
+                                try {
+                                    val result = OpenRouterClient.testConnection(key)
+                                    status = "Conexão funcionando. Resposta: $result"
+                                } catch (e: Exception) {
+                                    status = e.message ?: "Falha ao testar a conexão."
+                                } finally { testing = false }
+                            }
+                        }
+                    },
+                    enabled = saved && !testing,
+                    modifier = Modifier.fillMaxWidth(),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, Border)
+                ) {
+                    Icon(Icons.Default.CheckCircle, contentDescription = null, tint = Neon)
+                    Spacer(Modifier.width(8.dp))
+                    Text(if (testing) "Testando..." else "Testar conexão", color = Neon)
+                }
+                if (status.isNotBlank()) Text(status, color = TextMuted, fontSize = 12.sp, lineHeight = 18.sp)
+                Text("A chave não é sincronizada com o outro celular nesta versão inicial. Não compartilhe o APK com sua chave salva.", color = Color(0xFFFFC878), fontSize = 11.sp, lineHeight = 16.sp)
+            }
+        }
+        item {
+            SettingsCard(title = "Modelos", subtitle = "Você pode deixar o Guerreiro escolher um modelo gratuito ou informar um modelo manual.") {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Switch(checked = autoModel, onCheckedChange = onAutoModelChange)
+                    Spacer(Modifier.width(10.dp))
+                    Column {
+                        Text("Escolha automática", color = TextMain, fontWeight = FontWeight.Medium)
+                        Text("Usa openrouter/free", color = TextMuted, fontSize = 11.sp)
+                    }
+                }
+                if (!autoModel) {
+                    Spacer(Modifier.height(8.dp))
+                    Text("Identificador do modelo", color = TextMuted, fontSize = 12.sp)
+                    BasicTextField(
+                        value = manualModel,
+                        onValueChange = onManualModelChange,
+                        modifier = Modifier.fillMaxWidth().background(Bg, RoundedCornerShape(10.dp)).border(1.dp, Border, RoundedCornerShape(10.dp)).padding(12.dp),
+                        textStyle = TextStyle(color = TextMain, fontSize = 13.sp),
+                        singleLine = true
+                    )
+                }
+            }
+        }
+        item {
+            SettingsCard(title = "Agente e ferramentas", subtitle = "A base atual está começando pelo chat online. Ferramentas de pesquisa, arquivos, execução e agentes especializados serão adicionadas em etapas.") {
+                Text("Terminal", color = TextMain, fontWeight = FontWeight.SemiBold)
+                Text("O terminal ficará escondido aqui e só será liberado quando o ambiente isolado estiver pronto.", color = TextMuted, fontSize = 12.sp, lineHeight = 18.sp)
+                OutlinedButton(onClick = onOpenTerminal, enabled = false, modifier = Modifier.fillMaxWidth(), border = androidx.compose.foundation.BorderStroke(1.dp, Border)) {
+                    Text("Terminal — em desenvolvimento", color = TextMuted)
+                }
+            }
+        }
+        item {
+            Text("Memória permanente, login Google, sincronização na nuvem, resumo automático de contexto e envio de arquivos ainda não estão implementados nesta base.", color = TextMuted, fontSize = 11.sp, lineHeight = 17.sp, modifier = Modifier.padding(bottom = 22.dp))
+        }
+    }
+}
+
+@Composable
+private fun SettingsCard(title: String, subtitle: String, content: @Composable () -> Unit) {
+    Column(
+        Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(16.dp)).border(1.dp, Border, RoundedCornerShape(16.dp)).padding(15.dp),
+        verticalArrangement = Arrangement.spacedBy(7.dp)
+    ) {
+        Text(title, color = Neon, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+        Text(subtitle, color = TextMuted, fontSize = 11.sp, lineHeight = 16.sp)
+        Spacer(Modifier.height(3.dp))
+        content()
+    }
+}
+
+@Composable
+internal fun TerminalPlaceholder(modifier: Modifier, onBack: () -> Unit) {
+    Column(modifier.fillMaxSize().background(Bg).padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text("Terminal", color = TextMain, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+        Text("O terminal ainda não está disponível. Ele será implementado como um ambiente isolado do aplicativo, sem depender do Termux.", color = TextMuted, fontSize = 14.sp, lineHeight = 21.sp)
+        OutlinedButton(onClick = onBack) { Text("Voltar às Configurações", color = Neon) }
+    }
+}

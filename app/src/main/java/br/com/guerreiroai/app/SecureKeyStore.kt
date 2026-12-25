@@ -47,6 +47,29 @@ object SecureKeyStore {
 
     fun exists(context: Context): Boolean = read(context)?.isNotBlank() == true
 
+    /** Criptografa um texto qualquer com a mesma chave do cofre do Android. */
+    fun encryptText(plain: String): String {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateSecretKey())
+        val packed = cipher.iv + cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
+        return Base64.encodeToString(packed, Base64.NO_WRAP)
+    }
+
+    /** Descriptografa; retorna null se o texto não for um pacote válido. */
+    fun decryptText(encoded: String): String? = try {
+        val packed = Base64.decode(encoded, Base64.NO_WRAP)
+        if (packed.size <= 12) null else {
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(
+                Cipher.DECRYPT_MODE, getOrCreateSecretKey(),
+                GCMParameterSpec(GCM_TAG_BITS, packed.copyOfRange(0, 12))
+            )
+            String(cipher.doFinal(packed.copyOfRange(12, packed.size)), Charsets.UTF_8)
+        }
+    } catch (_: Exception) {
+        null
+    }
+
     fun delete(context: Context) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit().remove(KEY_VALUE).apply()

@@ -40,10 +40,8 @@ import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Menu
-import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Person
@@ -64,13 +62,10 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Divider
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalNavigationDrawer
-import androidx.compose.material3.NavigationDrawerItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -104,14 +99,14 @@ import coil.compose.AsyncImage
 import coil.decode.GifDecoder
 import coil.decode.ImageDecoderDecoder
 
-private val Bg = Color(0xFF020610)
-private val Panel = Color(0xFF0A1428)
-private val Panel2 = Color(0xFF101E3A)
-private val Neon = Color(0xFF3D9BFF)
-private val NeonDim = Color(0xFF1D6FD1)
-private val TextMain = Color(0xFFF2F7FF)
-private val TextMuted = Color(0xFF93A7C4)
-private val Border = Color(0xFF1E3A66)
+internal val Bg = Color(0xFF020610)
+internal val Panel = Color(0xFF0A1428)
+internal val Panel2 = Color(0xFF101E3A)
+internal val Neon = Color(0xFF3D9BFF)
+internal val NeonDim = Color(0xFF1D6FD1)
+internal val TextMain = Color(0xFFF2F7FF)
+internal val TextMuted = Color(0xFF93A7C4)
+internal val Border = Color(0xFF1E3A66)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -132,7 +127,7 @@ private fun GuerreiroApp() {
     val drawerState = androidx.compose.material3.rememberDrawerState(androidx.compose.material3.DrawerValue.Closed)
     var screen by rememberSaveable { mutableStateOf("chat") }
     var input by rememberSaveable { mutableStateOf("") }
-    var busy by rememberSaveable { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
     var info by remember { mutableStateOf("") }
     var apiKeyPresent by remember { mutableStateOf(SecureKeyStore.exists(context)) }
     var autoModel by rememberSaveable { mutableStateOf(true) }
@@ -140,6 +135,7 @@ private fun GuerreiroApp() {
     val sessions = remember { mutableStateListOf<Session>().apply { addAll(SessionStore.load(context)) } }
     var currentId by rememberSaveable { mutableStateOf(sessions.firstOrNull()?.id ?: System.currentTimeMillis()) }
     var search by rememberSaveable { mutableStateOf("") }
+    var pendingDelete by remember { mutableStateOf<Session?>(null) }
     val messages = remember {
         mutableStateListOf<UiMessage>().apply {
             sessions.firstOrNull()?.messages?.forEach { add(UiMessage(it.role, it.text)) }
@@ -149,8 +145,7 @@ private fun GuerreiroApp() {
     fun persist() {
         if (messages.isEmpty()) return
         val now = System.currentTimeMillis()
-        val title = messages.firstOrNull { it.role == "user" }?.text
-            ?.replace("\n", " ")?.take(42)?.ifBlank { "Sessão" } ?: "Sessão"
+        val title = sessionTitle(messages.firstOrNull { it.role == "user" }?.text)
         val existing = sessions.firstOrNull { it.id == currentId }
         if (existing == null) {
             sessions.add(0, Session(currentId, title, now,
@@ -166,6 +161,7 @@ private fun GuerreiroApp() {
     }
 
     fun newSession() {
+        if (busy) { info = "Aguarde a resposta terminar para trocar de sessão."; return }
         persist()
         currentId = System.currentTimeMillis()
         messages.clear()
@@ -174,6 +170,7 @@ private fun GuerreiroApp() {
     }
 
     fun openSession(session: Session) {
+        if (busy) { info = "Aguarde a resposta terminar para trocar de sessão."; return }
         persist()
         currentId = session.id
         messages.clear()
@@ -182,6 +179,7 @@ private fun GuerreiroApp() {
     }
 
     fun deleteSession(session: Session) {
+        if (busy) { info = "Aguarde a resposta terminar para apagar a sessão."; return }
         sessions.remove(session)
         SessionStore.save(context, sessions)
         if (session.id == currentId) {
@@ -204,7 +202,7 @@ private fun GuerreiroApp() {
         }
         busy = true
         val model = if (autoModel) "openrouter/free" else manualModel.trim().ifBlank { "openrouter/free" }
-        val history = messages.map { ChatTurn(it.role, it.text) }
+        val history = messages.takeLast(20).map { ChatTurn(it.role, it.text) }
         scope.launch {
             try {
                 val reply = try {
@@ -228,6 +226,24 @@ private fun GuerreiroApp() {
 
 
     MaterialTheme {
+        pendingDelete?.let { session ->
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = { pendingDelete = null },
+                title = { Text("Apagar esta sessão?") },
+                text = { Text("\"${session.title}\" será apagada deste aparelho e não poderá ser recuperada.") },
+                confirmButton = {
+                    TextButton(onClick = { deleteSession(session); pendingDelete = null }) {
+                        Text("Apagar", color = Color(0xFFFF6B6B))
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { pendingDelete = null }) { Text("Cancelar") }
+                },
+                containerColor = Panel,
+                titleContentColor = TextMain,
+                textContentColor = TextMuted
+            )
+        }
         ModalNavigationDrawer(
             drawerState = drawerState,
             drawerContent = {
@@ -299,7 +315,7 @@ private fun GuerreiroApp() {
                                     Text(session.title, color = TextMain, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1)
                                     Text(formatSessionDate(session.updatedAt), color = TextMuted, fontSize = 12.sp)
                                 }
-                                IconButton(onClick = { deleteSession(session) }, modifier = Modifier.size(32.dp)) {
+                                IconButton(onClick = { pendingDelete = session }, modifier = Modifier.size(32.dp)) {
                                     Icon(Icons.Default.DeleteOutline, contentDescription = "Apagar sessão", tint = TextMuted, modifier = Modifier.size(18.dp))
                                 }
                             }
@@ -314,7 +330,7 @@ private fun GuerreiroApp() {
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
                             Text("Meu perfil", color = TextMain, fontWeight = FontWeight.SemiBold)
-                            Text("Versão 0.3.0", color = Neon, fontSize = 12.sp)
+                            Text("Versão 0.3.1", color = Neon, fontSize = 12.sp)
                         }
                         Icon(Icons.Default.Settings, contentDescription = "Configurações", tint = TextMuted)
                     }
@@ -384,7 +400,7 @@ private fun GuerreiroApp() {
                         info = info,
                         onInfoDismiss = { info = "" },
                         onOpenSettings = { screen = "settings" },
-                        onSuggestion = { sendText(it) }
+                        onSuggestion = { input = it }
                     )
                 }
             }
@@ -423,18 +439,6 @@ private fun WarriorWorkingAnimation(modifier: Modifier = Modifier) {
         contentScale = ContentScale.Fit,
         modifier = modifier
     )
-}
-
-@Composable
-private fun Emblem(size: Int) {
-    Box(
-        Modifier.size(size.dp)
-            .background(Brush.linearGradient(listOf(Color(0xFF123A6E), Color(0xFF04101F))), CircleShape)
-            .border(1.dp, NeonDim, CircleShape),
-        contentAlignment = Alignment.Center
-    ) {
-        Icon(Icons.Default.Bolt, contentDescription = null, tint = Neon, modifier = Modifier.size((size * 0.55).dp))
-    }
 }
 
 @Composable
@@ -623,167 +627,6 @@ private fun ChatComposer(value: String, onValueChange: (String) -> Unit, enabled
 }
 
 @Composable
-private fun SettingsScreen(
-    modifier: Modifier,
-    onKeyStateChanged: (Boolean) -> Unit,
-    autoModel: Boolean,
-    onAutoModelChange: (Boolean) -> Unit,
-    manualModel: String,
-    onManualModelChange: (String) -> Unit,
-    onOpenTerminal: () -> Unit
-) {
-    val context = androidx.compose.ui.platform.LocalContext.current
-    val scope = rememberCoroutineScope()
-    var keyText by remember { mutableStateOf("") }
-    var showKey by remember { mutableStateOf(false) }
-    var saved by remember { mutableStateOf(SecureKeyStore.exists(context)) }
-    var status by remember { mutableStateOf("") }
-    var testing by remember { mutableStateOf(false) }
-
-    LazyColumn(modifier.fillMaxSize().background(Bg).padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        item {
-            Text("Configurações", color = TextMain, fontSize = 23.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 10.dp))
-            Text("Conexão e comportamento do Guerreiro", color = TextMuted, fontSize = 13.sp)
-        }
-        item {
-            SettingsCard(title = "OpenRouter", subtitle = "Sua chave é guardada neste aparelho usando o Android Keystore.") {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(7.dp).background(if (saved) Neon else TextMuted, CircleShape))
-                    Spacer(Modifier.width(8.dp))
-                    Text(if (saved) "Chave salva neste celular" else "Nenhuma chave salva", color = if (saved) Neon else TextMuted, fontSize = 12.sp)
-                }
-                Spacer(Modifier.height(10.dp))
-                BasicTextField(
-                    value = keyText,
-                    onValueChange = { keyText = it },
-                    modifier = Modifier.fillMaxWidth().background(Bg, RoundedCornerShape(10.dp)).border(1.dp, Border, RoundedCornerShape(10.dp)).padding(13.dp),
-                    textStyle = TextStyle(color = TextMain, fontSize = 13.sp),
-                    singleLine = true,
-                    visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
-                    decorationBox = { inner ->
-                        Box {
-                            if (keyText.isEmpty()) Text(if (saved) "Cole uma nova chave para substituir" else "sk-or-v1-...", color = TextMuted, fontSize = 13.sp)
-                            inner()
-                        }
-                    }
-                )
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = { showKey = !showKey }) {
-                        Icon(if (showKey) Icons.Default.VisibilityOff else Icons.Default.Visibility, contentDescription = null, tint = TextMuted)
-                        Spacer(Modifier.width(5.dp))
-                        Text(if (showKey) "Ocultar" else "Mostrar", color = TextMuted)
-                    }
-                    Spacer(Modifier.weight(1f))
-                    OutlinedButton(onClick = {
-                        SecureKeyStore.delete(context); keyText = ""; saved = false; onKeyStateChanged(false); status = "Chave removida deste aparelho."
-                    }) {
-                        Icon(Icons.Default.DeleteOutline, contentDescription = null, tint = TextMuted)
-                        Text(" Remover", color = TextMuted)
-                    }
-                }
-                Button(
-                    onClick = {
-                        try {
-                            SecureKeyStore.save(context, keyText)
-                            keyText = ""
-                            saved = true
-                            onKeyStateChanged(true)
-                            status = "Chave criptografada e salva neste celular."
-                        } catch (e: Exception) { status = e.message ?: "Não foi possível salvar a chave." }
-                    },
-                    enabled = keyText.isNotBlank(),
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = ButtonDefaults.buttonColors(containerColor = Neon, contentColor = Bg)
-                ) { Text("Salvar chave", fontWeight = FontWeight.Bold) }
-                OutlinedButton(
-                    onClick = {
-                        val key = SecureKeyStore.read(context)
-                        if (key.isNullOrBlank()) status = "Salve a chave antes de testar."
-                        else {
-                            testing = true; status = "Testando conexão..."
-                            scope.launch {
-                                try {
-                                    val result = OpenRouterClient.testConnection(key)
-                                    status = "Conexão funcionando. Resposta: $result"
-                                } catch (e: Exception) {
-                                    status = e.message ?: "Falha ao testar a conexão."
-                                } finally { testing = false }
-                            }
-                        }
-                    },
-                    enabled = saved && !testing,
-                    modifier = Modifier.fillMaxWidth(),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, Border)
-                ) {
-                    Icon(Icons.Default.CheckCircle, contentDescription = null, tint = Neon)
-                    Spacer(Modifier.width(8.dp))
-                    Text(if (testing) "Testando..." else "Testar conexão", color = Neon)
-                }
-                if (status.isNotBlank()) Text(status, color = TextMuted, fontSize = 12.sp, lineHeight = 18.sp)
-                Text("A chave não é sincronizada com o outro celular nesta versão inicial. Não compartilhe o APK com sua chave salva.", color = Color(0xFFFFC878), fontSize = 11.sp, lineHeight = 16.sp)
-            }
-        }
-        item {
-            SettingsCard(title = "Modelos", subtitle = "Você pode deixar o Guerreiro escolher um modelo gratuito ou informar um modelo manual.") {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    androidx.compose.material3.Switch(checked = autoModel, onCheckedChange = onAutoModelChange)
-                    Spacer(Modifier.width(10.dp))
-                    Column {
-                        Text("Escolha automática", color = TextMain, fontWeight = FontWeight.Medium)
-                        Text("Usa openrouter/free", color = TextMuted, fontSize = 11.sp)
-                    }
-                }
-                if (!autoModel) {
-                    Spacer(Modifier.height(8.dp))
-                    Text("Identificador do modelo", color = TextMuted, fontSize = 12.sp)
-                    BasicTextField(
-                        value = manualModel,
-                        onValueChange = onManualModelChange,
-                        modifier = Modifier.fillMaxWidth().background(Bg, RoundedCornerShape(10.dp)).border(1.dp, Border, RoundedCornerShape(10.dp)).padding(12.dp),
-                        textStyle = TextStyle(color = TextMain, fontSize = 13.sp),
-                        singleLine = true
-                    )
-                }
-            }
-        }
-        item {
-            SettingsCard(title = "Agente e ferramentas", subtitle = "A base atual está começando pelo chat online. Ferramentas de pesquisa, arquivos, execução e agentes especializados serão adicionadas em etapas.") {
-                Text("Terminal", color = TextMain, fontWeight = FontWeight.SemiBold)
-                Text("O terminal ficará escondido aqui e só será liberado quando o ambiente isolado estiver pronto.", color = TextMuted, fontSize = 12.sp, lineHeight = 18.sp)
-                OutlinedButton(onClick = onOpenTerminal, enabled = false, modifier = Modifier.fillMaxWidth(), border = androidx.compose.foundation.BorderStroke(1.dp, Border)) {
-                    Text("Terminal — em desenvolvimento", color = TextMuted)
-                }
-            }
-        }
-        item {
-            Text("Memória permanente, login Google, sincronização na nuvem, resumo automático de contexto e envio de arquivos ainda não estão implementados nesta base.", color = TextMuted, fontSize = 11.sp, lineHeight = 17.sp, modifier = Modifier.padding(bottom = 22.dp))
-        }
-    }
-}
-
-@Composable
-private fun SettingsCard(title: String, subtitle: String, content: @Composable () -> Unit) {
-    Column(
-        Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(16.dp)).border(1.dp, Border, RoundedCornerShape(16.dp)).padding(15.dp),
-        verticalArrangement = Arrangement.spacedBy(7.dp)
-    ) {
-        Text(title, color = Neon, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-        Text(subtitle, color = TextMuted, fontSize = 11.sp, lineHeight = 16.sp)
-        Spacer(Modifier.height(3.dp))
-        content()
-    }
-}
-
-@Composable
-private fun TerminalPlaceholder(modifier: Modifier, onBack: () -> Unit) {
-    Column(modifier.fillMaxSize().background(Bg).padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("Terminal", color = TextMain, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-        Text("O terminal ainda não está disponível. Ele será implementado como um ambiente isolado do aplicativo, sem depender do Termux.", color = TextMuted, fontSize = 14.sp, lineHeight = 21.sp)
-        OutlinedButton(onClick = onBack) { Text("Voltar às Configurações", color = Neon) }
-    }
-}
-
-@Composable
 private fun SuggestionCard(
     modifier: Modifier,
     icon: androidx.compose.ui.graphics.vector.ImageVector,
@@ -866,3 +709,6 @@ private fun formatSessionDate(time: Long): String {
         else -> java.text.SimpleDateFormat("dd 'de' MMM • HH:mm", java.util.Locale("pt", "BR")).format(java.util.Date(time))
     }
 }
+
+internal fun sessionTitle(firstUserText: String?): String =
+    firstUserText?.replace("\n", " ")?.trim()?.take(42)?.ifBlank { "Sessão" } ?: "Sessão"
