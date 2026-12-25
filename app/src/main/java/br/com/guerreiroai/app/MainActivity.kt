@@ -253,7 +253,8 @@ private fun GuerreiroApp() {
         val app = context.applicationContext
         val memory = MemoryVault.memoryText(context)
         val systemPrompt = currentAgent.instruction +
-            (if (memory.isNotBlank()) "\n\nMemória permanente do usuário:\n$memory" else "") + Agente.PROMPT
+            (if (memory.isNotBlank()) "\n\nMemória permanente do usuário:\n$memory" else "") + Agente.PROMPT +
+            Profile.name(app).let { if (it.isBlank()) "" else "\nChame o usuário de $it." }
         WorkService.start(app)
         Agente.job = Agente.scope.launch {
             try {
@@ -598,7 +599,8 @@ private fun GuerreiroApp() {
                 }
             ) { padding ->
                 when (screen) {
-                    "settings", "perfil" -> SettingsScreen(
+                    "perfil" -> ProfileScreen(Modifier.padding(padding), sessions.size, agents.size) { screen = "settings" }
+                    "settings" -> SettingsScreen(
                         modifier = Modifier.padding(padding),
                         onKeyStateChanged = { apiKeyPresent = it },
                         autoModel = autoModel,
@@ -827,16 +829,6 @@ private fun ChatComposer(
     val filePicker = rememberLauncherForActivityResult(
         ActivityResultContracts.GetContent()
     ) { uri -> if (uri != null) onImagePicked(uri) }
-    val voiceLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        val spoken = result.data
-            ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
-        if (!spoken.isNullOrBlank()) {
-            onValueChange(if (value.isBlank()) spoken else "$value $spoken")
-            if (Voice.enabled.value) onSend()
-        }
-    }
     Column(
         Modifier.fillMaxWidth().background(Bg)
             .padding(horizontal = 12.dp, vertical = 10.dp)
@@ -886,20 +878,9 @@ private fun ChatComposer(
             IconButton(onClick = { Voice.enabled.value = !Voice.enabled.value; Voice.stop() }, modifier = Modifier.size(36.dp)) {
                 Text(if (Voice.enabled.value) "🔊" else "🔇")
             }
-            IconButton(
-                onClick = {
-                    val intent = android.content.Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                        putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                        putExtra(RecognizerIntent.EXTRA_LANGUAGE, "pt-BR")
-                        putExtra(RecognizerIntent.EXTRA_PROMPT, "Fale sua tarefa")
-                    }
-                    Voice.stop()
-                    try { voiceLauncher.launch(intent) } catch (e: Exception) { }
-                },
-                enabled = enabled,
-                modifier = Modifier.size(36.dp)
-            ) {
-                Icon(Icons.Default.Mic, contentDescription = "Falar", tint = TextMuted, modifier = Modifier.size(20.dp))
+            MicButton(enabled) { spoken ->
+                onValueChange(if (value.isBlank()) spoken else "$value $spoken")
+                if (Voice.enabled.value) onSend()
             }
             BasicTextField(
                 value = value,

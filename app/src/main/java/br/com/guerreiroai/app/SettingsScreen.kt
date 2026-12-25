@@ -70,10 +70,10 @@ internal fun SettingsScreen(
     LazyColumn(modifier.fillMaxSize().background(Bg).padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
             Text("Configurações", color = TextMain, fontSize = 23.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 10.dp))
-            Text("Conexão e comportamento do Guerreiro", color = TextMuted, fontSize = 13.sp)
+            Text("Toque em um item para abrir", color = TextMuted, fontSize = 13.sp)
         }
         item {
-            SettingsCard(title = "OpenRouter", subtitle = "Sua chave é guardada neste aparelho usando o Android Keystore.") {
+            SettingsCard(title = if (saved) "🔑 Conexão ✓" else "🔑 Conectar (comece aqui)", subtitle = "Sua chave é guardada neste aparelho usando o Android Keystore.") {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.size(7.dp).background(if (saved) Neon else TextMuted, CircleShape))
                     Spacer(Modifier.width(8.dp))
@@ -151,7 +151,13 @@ internal fun SettingsScreen(
             }
         }
         item {
-            SettingsCard(title = "Modelos", subtitle = "Você pode deixar o Guerreiro escolher um modelo gratuito ou informar um modelo manual.") {
+            MemoryCard()
+        }
+        item {
+            TerminalCard()
+        }
+        item {
+            SettingsCard(title = "🤖 Modelo de IA", subtitle = "Você pode deixar o Guerreiro escolher um modelo gratuito ou informar um modelo manual.") {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Switch(checked = autoModel, onCheckedChange = onAutoModelChange)
                     Spacer(Modifier.width(10.dp))
@@ -176,37 +182,24 @@ internal fun SettingsScreen(
         item {
             UpdateCard()
         }
-        item {
-            MemoryCard()
-        }
-        item {
-            TerminalCard()
-        }
-        item {
-            SettingsCard(title = "Agente e ferramentas", subtitle = "A base atual está começando pelo chat online. Ferramentas de pesquisa, arquivos, execução e agentes especializados serão adicionadas em etapas.") {
-                Text("Terminal", color = TextMain, fontWeight = FontWeight.SemiBold)
-                Text("O terminal ficará escondido aqui e só será liberado quando o ambiente isolado estiver pronto.", color = TextMuted, fontSize = 12.sp, lineHeight = 18.sp)
-                OutlinedButton(onClick = onOpenTerminal, enabled = false, modifier = Modifier.fillMaxWidth(), border = androidx.compose.foundation.BorderStroke(1.dp, Border)) {
-                    Text("Terminal Termux — ver cartão acima", color = TextMuted)
-                }
-            }
-        }
-        item {
-            Text("Memória permanente, login Google, sincronização na nuvem, resumo automático de contexto e envio de arquivos ainda não estão implementados nesta base.", color = TextMuted, fontSize = 11.sp, lineHeight = 17.sp, modifier = Modifier.padding(bottom = 22.dp))
-        }
     }
 }
 
 @Composable
 private fun SettingsCard(title: String, subtitle: String, content: @Composable () -> Unit) {
+    var open by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     Column(
         Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(16.dp)).border(1.dp, Border, RoundedCornerShape(16.dp)).padding(15.dp),
-        verticalArrangement = Arrangement.spacedBy(7.dp)
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Text(title, color = Neon, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-        Text(subtitle, color = TextMuted, fontSize = 11.sp, lineHeight = 16.sp)
-        Spacer(Modifier.height(3.dp))
-        content()
+        TextButton(onClick = { open = !open }, modifier = Modifier.fillMaxWidth()) {
+            Text(title, color = TextMain, fontSize = 16.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+            Text(if (open) "▲" else "▼", color = Neon)
+        }
+        if (open) {
+            Text(subtitle, color = TextMuted, fontSize = 12.sp, lineHeight = 17.sp)
+            content()
+        }
     }
 }
 
@@ -237,7 +230,7 @@ private fun UpdateCard() {
         } catch (e: Exception) { "" }
     }
     SettingsCard(
-        title = "Atualização",
+        title = "⬆️ Atualização",
         subtitle = "Versão instalada: $versionName. O app consulta a página de download no GitHub."
     ) {
         if (status.isNotBlank()) Text(status, color = TextMuted, fontSize = 12.sp, lineHeight = 18.sp)
@@ -299,7 +292,7 @@ private fun MemoryCard() {
         }
     }
     SettingsCard(
-        title = "Memória permanente (Obsidian)",
+        title = if (ready) "🧠 Memória ✓" else "🧠 Memória",
         subtitle = if (ready)
             "Ativa. As conversas são salvas em Markdown na pasta escolhida e a nota Memoria.md entra em todas as respostas."
         else
@@ -322,7 +315,7 @@ private fun TerminalCard() {
     var testing by remember { mutableStateOf(false) }
     val installed = remember { TermuxRunner.isInstalled(context) }
     SettingsCard(
-        title = "Terminal (Termux)",
+        title = "💻 Terminal (avançado)",
         subtitle = if (installed)
             "Termux encontrado. Se ainda não liberou, toque em configurar, cole o comando no Termux e aperte Enter uma única vez."
         else
