@@ -25,9 +25,9 @@ android {
         // diferente e o Android recusa atualizar por cima da versão anterior.
         create("guerreiro") {
             storeFile = file("../guerreiro.keystore")
-            storePassword = "guerreiro123"
+            storePassword = System.getenv("KEYSTORE_PASSWORD") ?: "guerreiro123"
             keyAlias = "guerreiro"
-            keyPassword = "guerreiro123"
+            keyPassword = System.getenv("KEYSTORE_PASSWORD") ?: "guerreiro123"
         }
     }
 
