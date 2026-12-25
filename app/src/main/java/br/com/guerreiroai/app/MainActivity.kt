@@ -907,6 +907,22 @@ private fun MessageBubble(message: UiMessage) {
                 )
                 Spacer(Modifier.height(6.dp))
             }
+            val actionMatch = Regex("(?s)(?:```|''')\\s*(terminal|navegar|lembrar)\\s*\\n.*?(?:```|'''|$)")
+                .find(message.text)
+            if (actionMatch != null && message.role == "assistant") {
+                var showAction by remember { mutableStateOf(false) }
+                val label = when (actionMatch.groupValues[1]) {
+                    "navegar" -> "Pesquisando 🔍"
+                    "terminal" -> "Executando no terminal"
+                    else -> "Salvando na memória"
+                }
+                TextButton(onClick = { showAction = !showAction }) {
+                    Text(label + " " + if (showAction) "▲" else "▼", color = TextMuted, fontSize = 12.sp)
+                }
+                if (showAction) {
+                    Text(actionMatch.value.trim(), color = TextMuted, fontSize = 12.sp, lineHeight = 18.sp)
+                }
+            }
             val thoughtMatch = Regex("(?s)<thought>(.*?)</thought>").find(message.text)
             if (thoughtMatch != null) {
                 var showThought by remember { mutableStateOf(false) }
@@ -924,11 +940,14 @@ private fun MessageBubble(message: UiMessage) {
                     Spacer(Modifier.height(8.dp))
                 }
                 Text(
-                    message.text.replace(thoughtMatch.value, "").trim(),
+                    message.text.replace(thoughtMatch.value, "").replace(actionMatch?.value ?: "", "").trim(),
                     color = TextMain, fontSize = 14.sp, lineHeight = 21.sp
                 )
             } else {
-                Text(message.text, color = TextMain, fontSize = 14.sp, lineHeight = 21.sp)
+                val visible = message.text.replace(actionMatch?.value ?: "", "").trim()
+                if (visible.isNotBlank()) {
+                    Text(visible, color = TextMain, fontSize = 14.sp, lineHeight = 21.sp)
+                }
             }
         }
     }
