@@ -5,29 +5,14 @@ import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Bolt
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.DeleteOutline
-import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -38,17 +23,19 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 
+// autoModel/manualModel/onOpenTerminal são legado do MainActivity: o modelo
+// real vem de Providers. Mantidos só para não quebrar a chamada; podem sair
+// da assinatura junto com os estados equivalentes no MainActivity.
+@Suppress("UNUSED_PARAMETER")
 @Composable
 internal fun SettingsScreen(
     modifier: Modifier,
@@ -59,20 +46,12 @@ internal fun SettingsScreen(
     onManualModelChange: (String) -> Unit,
     onOpenTerminal: () -> Unit
 ) {
-    val context = androidx.compose.ui.platform.LocalContext.current
-    val scope = rememberCoroutineScope()
-    var keyText by remember { mutableStateOf("") }
-    var showKey by remember { mutableStateOf(false) }
-    var saved by remember { mutableStateOf(SecureKeyStore.exists(context)) }
-    var status by remember { mutableStateOf("") }
-    var testing by remember { mutableStateOf(false) }
-
     LazyColumn(modifier.fillMaxSize().background(Bg).padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
             Text("Configurações", color = TextMain, fontSize = 23.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 10.dp))
             Text("Toque em um item para abrir", color = TextMuted, fontSize = 13.sp)
         }
-        item { ProvidersCard { onKeyStateChanged(true) } }
+        item { ProvidersCard { onKeyStateChanged(it) } }
         item {
             MemoryCard()
         }
@@ -119,11 +98,7 @@ private fun UpdateCard() {
     var status by remember { mutableStateOf("") }
     var checking by remember { mutableStateOf(false) }
     var update by remember { mutableStateOf<UpdateInfo?>(null) }
-    val versionCode = remember {
-        try {
-            context.packageManager.getPackageInfo(context.packageName, 0).longVersionCode.toInt()
-        } catch (e: Exception) { 0 }
-    }
+    val versionCode = remember { Updater.currentVersionCode(context) }
     val versionName = remember {
         try {
             context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: ""
@@ -179,6 +154,8 @@ private fun UpdateCard() {
 @Composable
 private fun MemoryCard() {
     val context = androidx.compose.ui.platform.LocalContext.current
+    // Estado real: pasta escolhida E acessível agora (isReady abre a pasta).
+    var savedUri by remember { mutableStateOf(MemoryVault.savedUri(context)) }
     var ready by remember { mutableStateOf(MemoryVault.isReady(context)) }
     var status by remember { mutableStateOf("") }
     val picker = androidx.activity.compose.rememberLauncherForActivityResult(
@@ -186,24 +163,31 @@ private fun MemoryCard() {
     ) { uri ->
         if (uri != null) {
             ready = MemoryVault.setup(context, uri)
+            savedUri = MemoryVault.savedUri(context)
             status = if (ready)
                 "Memória criada. Abra a pasta \"Guerreiro AI - Memoria\" no Obsidian para ver o cérebro."
             else "Não consegui criar a memória nessa pasta. Tente outra."
         }
     }
+    val folder = savedUri?.let { android.net.Uri.decode(it.lastPathSegment ?: "") }
     SettingsCard(
-        title = if (ready) "🧠 Memória ✓" else "🧠 Memória",
-        subtitle = if (ready)
-            "Ativa. As conversas são salvas em Markdown na pasta escolhida e a nota Memoria.md entra em todas as respostas."
-        else
-            "Escolha a pasta Documentos: o app cria \"Guerreiro AI - Memoria\" com notas Markdown que o Obsidian abre como cérebro."
+        title = when {
+            ready -> "🧠 Memória ✓"
+            savedUri != null -> "🧠 Memória ⚠ sem acesso"
+            else -> "🧠 Memória"
+        },
+        subtitle = when {
+            ready -> "Ativa e acessível${folder?.let { " em $it" } ?: ""}. As conversas são salvas em Markdown nessa pasta e a nota Memoria.md entra em todas as respostas."
+            savedUri != null -> "Uma pasta foi escolhida${folder?.let { " ($it)" } ?: ""}, mas o app não consegue abri-la agora (foi movida, apagada ou a permissão caiu). Escolha a pasta de novo."
+            else -> "Nenhuma pasta escolhida ainda. Escolha a pasta Documentos: o app cria \"Guerreiro AI - Memoria\" com notas Markdown que o Obsidian abre como cérebro."
+        }
     ) {
         if (status.isNotBlank()) Text(status, color = TextMuted, fontSize = 12.sp, lineHeight = 18.sp)
         Button(
             onClick = { picker.launch(null) },
             modifier = Modifier.fillMaxWidth(),
             colors = ButtonDefaults.buttonColors(containerColor = Neon, contentColor = Color.White)
-        ) { Text(if (ready) "Trocar pasta da memória" else "Criar memória nos Documentos", fontWeight = FontWeight.Bold) }
+        ) { Text(if (savedUri != null) "Trocar pasta da memória" else "Criar memória nos Documentos", fontWeight = FontWeight.Bold) }
     }
 }
 
@@ -214,6 +198,32 @@ private fun TerminalCard() {
     var status by remember { mutableStateOf("") }
     var testing by remember { mutableStateOf(false) }
     val installed = remember { TermuxRunner.isInstalled(context) }
+    // Sem esta permissão o Android bloqueia o comando para o Termux.
+    var permitted by remember {
+        mutableStateOf(
+            context.checkSelfPermission("com.termux.permission.RUN_COMMAND") ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+        )
+    }
+    fun runTest() {
+        testing = true; status = "Testando o terminal..."
+        scope.launch {
+            status = try {
+                val out = TermuxRunner.run(context, "echo Guerreiro conectado ao Termux")
+                "Resposta do Termux: $out"
+            } catch (e: Exception) {
+                e.message ?: "Falha no teste do terminal."
+            }
+            testing = false
+        }
+    }
+    val permission = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        permitted = granted
+        if (granted) runTest()
+        else status = "Permissão negada. Sem ela o app não consegue mandar comandos para o Termux; libere em Ajustes > Apps > GUERREIRO AI > Permissões."
+    }
     SettingsCard(
         title = "💻 Terminal (avançado)",
         subtitle = if (installed)
@@ -222,6 +232,13 @@ private fun TerminalCard() {
             "Instale o Termux pela F-Droid (a versão da Play Store está abandonada). Depois volte aqui para configurar."
     ) {
         if (status.isNotBlank()) Text(status, color = TextMuted, fontSize = 12.sp, lineHeight = 18.sp)
+        if (!permitted) {
+            OutlinedButton(
+                onClick = { permission.launch("com.termux.permission.RUN_COMMAND") },
+                modifier = Modifier.fillMaxWidth(),
+                border = androidx.compose.foundation.BorderStroke(1.dp, Border)
+            ) { Text("Permitir acesso ao Termux", color = Neon) }
+        }
         OutlinedButton(
             onClick = {
                 val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE)
@@ -242,16 +259,8 @@ private fun TerminalCard() {
         ) { Text("Configurar terminal (copia o comando)", color = Neon) }
         Button(
             onClick = {
-                testing = true; status = "Testando o terminal..."
-                scope.launch {
-                    status = try {
-                        val out = TermuxRunner.run(context, "echo Guerreiro conectado ao Termux")
-                        "Resposta do Termux: $out"
-                    } catch (e: Exception) {
-                        e.message ?: "Falha no teste do terminal."
-                    }
-                    testing = false
-                }
+                if (permitted) runTest()
+                else permission.launch("com.termux.permission.RUN_COMMAND")
             },
             enabled = !testing,
             modifier = Modifier.fillMaxWidth(),
@@ -261,40 +270,96 @@ private fun TerminalCard() {
 }
 
 @Composable
-private fun ProvidersCard(onChanged: () -> Unit) {
+private fun ProvidersCard(onChanged: (Boolean) -> Unit) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
     var current by remember { mutableStateOf(Providers.current(context)) }
     var key by remember { mutableStateOf("") }
     var model by remember { mutableStateOf(Providers.model(context)) }
+    var auto by remember { mutableStateOf(Providers.autoFree(context)) }
+    // Só é verdade se a chave estiver salva de verdade neste aparelho.
+    var hasKey by remember { mutableStateOf(!Providers.key(context).isNullOrBlank()) }
     var list by remember { mutableStateOf(emptyList<String>()) }
     var status by remember { mutableStateOf("") }
-    SettingsCard("🌍 Provedores grátis: " + current.name, "Escolha um, crie a chave no site dele e cole aqui. Limites gratuitos podem mudar.") {
+    // Modelo que realmente será usado nas respostas.
+    val effective = Providers.effectiveModel(context)
+    SettingsCard(
+        "🌍 Provedores grátis: " + current.name + if (hasKey) " ✓" else "",
+        "Escolha um, crie a chave no site dele e cole aqui. Limites gratuitos podem mudar."
+    ) {
         Providers.all.forEach { p ->
             TextButton({
                 Providers.select(context, p.id); current = p; model = Providers.model(context)
-                key = ""; list = emptyList(); status = ""; onChanged()
+                auto = Providers.autoFree(context)
+                hasKey = !Providers.key(context).isNullOrBlank()
+                key = ""; list = emptyList(); status = ""; onChanged(hasKey)
             }, Modifier.fillMaxWidth()) { Text((if (p == current) "● " else "○ ") + p.name, color = if (p == current) Neon else TextMain) }
         }
         TextButton({
             runCatching { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(current.site))) }
         }) { Text("Criar chave no site ↗", color = Neon) }
+        if (hasKey) Text("✓ Chave de ${current.name} salva neste aparelho.", color = Neon, fontSize = 13.sp)
+        else Text("Nenhuma chave salva para ${current.name}.", color = TextMuted, fontSize = 13.sp)
         androidx.compose.material3.OutlinedTextField(key, { key = it }, Modifier.fillMaxWidth(), singleLine = true,
             label = { Text("Chave de " + current.name) }, visualTransformation = PasswordVisualTransformation(),
             textStyle = TextStyle(color = TextMain))
-        Button({ Providers.saveKey(context, key); key = ""; status = "Chave salva."; onChanged() },
-            enabled = key.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text("Salvar chave") }
-        run {
-            Text("Modelo: $model", color = TextMain)
-            TextButton({
-                status = "Buscando modelos..."
-                scope.launch {
-                    status = runCatching { list = Providers.models(context); "Toque em um modelo." }
-                        .getOrDefault("Não consegui listar. Confira a chave.")
+        Button({
+            val clean = key.trim()
+            if (clean.length < 10 || clean.any { it.isWhitespace() }) {
+                status = "Essa chave parece incompleta: confira se copiou inteira, sem espaços."
+            } else {
+                try {
+                    Providers.saveKey(context, clean)
+                    // Confirma relendo o que foi salvo antes de dizer que conectou.
+                    hasKey = Providers.key(context) == clean
+                    status = if (hasKey) "Chave salva." else "Não consegui salvar a chave. Tente de novo."
+                    if (hasKey) key = ""
+                    onChanged(hasKey)
+                } catch (e: Exception) {
+                    status = e.message ?: "Não consegui salvar a chave. Tente de novo."
                 }
-            }) { Text("Ver modelos", color = Neon) }
-            list.take(40).forEach { id -> TextButton({ Providers.setModel(context, id); model = id; list = emptyList() }) { Text(id, color = TextMuted) } }
+            }
+        }, enabled = key.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text("Salvar chave") }
+        if (hasKey) {
+            OutlinedButton({
+                Providers.deleteKey(context)
+                hasKey = !Providers.key(context).isNullOrBlank()
+                status = if (hasKey) "Não consegui apagar a chave." else "Chave de ${current.name} apagada deste aparelho."
+                onChanged(hasKey)
+            }, Modifier.fillMaxWidth(), border = androidx.compose.foundation.BorderStroke(1.dp, Border)) {
+                Text("Apagar chave de ${current.name}", color = Color(0xFFFF6B6B))
+            }
+        }
+        RowSwitch(auto) { value ->
+            Providers.setAutoFree(context, value); auto = value; onChanged(hasKey)
+        }
+        Text("Modelo em uso: $effective" + if (auto && current.id == "openrouter") " (automático grátis)" else "", color = TextMain)
+        TextButton({
+            status = "Buscando modelos..."
+            scope.launch {
+                status = runCatching { list = Providers.models(context); "Toque em um modelo para usar ele." }
+                    .getOrDefault("Não consegui listar. Confira a chave.")
+            }
+        }) { Text("Ver modelos", color = Neon) }
+        list.take(40).forEach { id ->
+            TextButton({
+                // Escolher um modelo desliga o automático: a escolha vale de verdade.
+                Providers.setAutoFree(context, false); auto = false
+                Providers.setModel(context, id); model = Providers.model(context)
+                list = emptyList(); status = "Modelo escolhido: $model"; onChanged(hasKey)
+            }) { Text((if (id == effective) "● " else "○ ") + id, color = if (id == effective) Neon else TextMuted) }
         }
         if (status.isNotBlank()) Text(status, color = TextMuted)
+    }
+}
+
+@Composable
+private fun RowSwitch(auto: Boolean, onChange: (Boolean) -> Unit) {
+    androidx.compose.foundation.layout.Row(
+        Modifier.fillMaxWidth(),
+        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
+    ) {
+        Text("Modelo automático grátis", color = TextMain, modifier = Modifier.weight(1f))
+        Switch(checked = auto, onCheckedChange = onChange)
     }
 }

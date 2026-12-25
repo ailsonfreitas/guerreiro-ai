@@ -27,10 +27,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 object Profile {
+    const val MAX_NAME = 40
     private fun prefs(context: Context) = context.getSharedPreferences("guerreiro_profile", Context.MODE_PRIVATE)
-    fun name(context: Context) = prefs(context).getString("name", "").orEmpty()
-    fun save(context: Context, name: String) = prefs(context).edit().putString("name", name.trim()).apply()
+    fun name(context: Context) = prefs(context).getString("name", "").orEmpty().take(MAX_NAME)
+    fun save(context: Context, name: String) =
+        prefs(context).edit().putString("name", name.trim().take(MAX_NAME)).apply()
 }
+
+/** "1 conversa", "2 conversas" — plural certo também para agente. */
+internal fun plural(count: Int, singular: String, plural: String): String =
+    "$count ${if (count == 1) singular else plural}"
 
 @Composable
 internal fun ProfileScreen(modifier: Modifier, sessions: Int, agents: Int, onSettings: () -> Unit) {
@@ -43,11 +49,11 @@ internal fun ProfileScreen(modifier: Modifier, sessions: Int, agents: Int, onSet
         Text("⚔️", fontSize = 56.sp)
         Text(if (name.isBlank()) "Seu perfil" else "Olá, ${name.trim()}", color = Color.White, fontSize = 22.sp)
         OutlinedTextField(
-            name, { name = it; Profile.save(context, it) }, Modifier.fillMaxWidth(), singleLine = true,
+            name, { name = it.take(Profile.MAX_NAME); Profile.save(context, name) }, Modifier.fillMaxWidth(), singleLine = true,
             label = { Text("Como quer ser chamado?") },
             colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Color.White, unfocusedTextColor = Color.White)
         )
-        Text("$sessions conversas  •  $agents agentes", color = Color.LightGray)
+        Text("${plural(sessions, "conversa", "conversas")}  •  ${plural(agents, "agente", "agentes")}", color = Color.LightGray)
         Button(onSettings, Modifier.fillMaxWidth()) { Text("Configurações") }
     }
 }

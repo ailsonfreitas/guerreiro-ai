@@ -1,6 +1,7 @@
 package br.com.guerreiroai.app
 
 import android.content.Context
+import android.content.SharedPreferences
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -10,6 +11,7 @@ data class Agent(val id: Long, val name: String, val instruction: String)
 object AgentStore {
     private const val PREFS = "guerreiro_agents"
     private const val KEY = "agents_json"
+    private const val BACKUP_KEY = "agents_json_backup_ilegivel"
     private const val CURRENT = "current_agent_id"
 
     val principal = Agent(
@@ -20,39 +22,75 @@ object AgentStore {
             "Não afirme que executou ações externas ou criou arquivos quando isso não aconteceu."
     )
 
+    /**
+     * Garante o principal presente sem congelá-lo: se ele já foi salvo com
+     * nome/instrução editados, os valores salvos são mantidos (só campos
+     * vazios voltam ao padrão). IDs duplicados ficam só com o primeiro.
+     */
+    internal fun ensurePrincipal(agents: List<Agent>): MutableList<Agent> {
+        val unique = agents.distinctBy { it.id }.toMutableList()
+        val index = unique.indexOfFirst { it.id == principal.id }
+        if (index < 0) unique.add(0, principal)
+        else unique[index] = unique[index].copy(
+            name = unique[index].name.ifBlank { principal.name },
+            instruction = unique[index].instruction.ifBlank { principal.instruction }
+        )
+        return unique
+    }
+
+    /** Agente atual que não existe mais volta para o principal (ou o primeiro). */
+    internal fun fixCurrentId(agents: List<Agent>, currentId: Long): Long =
+        if (agents.any { it.id == currentId }) currentId
+        else agents.firstOrNull { it.id == principal.id }?.id ?: agents.firstOrNull()?.id ?: principal.id
+
+    private fun prefs(context: Context): SharedPreferences =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
     fun load(context: Context): MutableList<Agent> {
-        val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY, null)
-            ?: return mutableListOf(principal)
-        return try {
-            val array = JSONArray(SecureKeyStore.decryptText(raw) ?: raw)
-            val agents = MutableList(array.length()) { i ->
+        val prefs = prefs(context)
+        val stored = prefs.getString(KEY, null)
+        val agents = if (stored == null) mutableListOf(principal) else try {
+            val array = JSONArray(SecureKeyStore.decryptText(stored) ?: stored)
+            ensurePrincipal(List(array.length()) { i ->
                 val obj = array.getJSONObject(i)
                 Agent(obj.getLong("id"), obj.optString("name", "Agente"), obj.optString("instruction", ""))
-            }
-            if (agents.none { it.id == 0L }) agents.add(0, principal)
-            agents
+            })
         } catch (e: Exception) {
+            // Não destruir: preserva o bruto ilegível antes de qualquer save.
+            if (prefs.getString(BACKUP_KEY, null) == null) {
+                prefs.edit().putString(BACKUP_KEY, stored).commit()
+            }
             mutableListOf(principal)
         }
+        // Corrige na abertura um agente atual inválido/excluído.
+        val current = prefs.getLong(CURRENT, principal.id)
+        val fixed = fixCurrentId(agents, current)
+        if (fixed != current) prefs.edit().putLong(CURRENT, fixed).apply()
+        return agents
     }
 
     fun save(context: Context, agents: List<Agent>) {
+        val prefs = prefs(context)
+        val safe = ensurePrincipal(agents)
         val array = JSONArray()
-        agents.forEach { agent ->
+        safe.forEach { agent ->
             array.put(
                 JSONObject().put("id", agent.id).put("name", agent.name)
                     .put("instruction", agent.instruction)
             )
         }
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putString(KEY, SecureKeyStore.encryptText(array.toString())).apply()
+        val editor = prefs.edit().putString(KEY, SecureKeyStore.encryptText(array.toString()))
+        // Excluir o agente atual limpa a seleção (volta ao principal).
+        val current = prefs.getLong(CURRENT, principal.id)
+        val fixed = fixCurrentId(safe, current)
+        if (fixed != current) editor.putLong(CURRENT, fixed)
+        editor.apply()
     }
 
     fun currentId(context: Context): Long =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getLong(CURRENT, 0L)
+        prefs(context).getLong(CURRENT, principal.id)
 
     fun saveCurrentId(context: Context, id: Long) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putLong(CURRENT, id).apply()
+        prefs(context).edit().putLong(CURRENT, id).apply()
     }
 }

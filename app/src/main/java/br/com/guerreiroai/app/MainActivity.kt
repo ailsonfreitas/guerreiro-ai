@@ -4,6 +4,7 @@ import android.os.Bundle
 import android.os.Build
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -128,9 +129,6 @@ class MainActivity : ComponentActivity() {
         window.statusBarColor = android.graphics.Color.rgb(2, 6, 16)
         window.navigationBarColor = android.graphics.Color.rgb(2, 6, 16)
         if (android.os.Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 1)
-        onBackPressedDispatcher.addCallback(this, object : androidx.activity.OnBackPressedCallback(true) {
-            override fun handleOnBackPressed() { moveTaskToBack(true) }
-        })
         setContent { GuerreiroApp() }
     }
 }
@@ -152,16 +150,19 @@ private fun GuerreiroApp() {
     var autoModel by rememberSaveable { mutableStateOf(true) }
     var manualModel by rememberSaveable { mutableStateOf("openrouter/free") }
     val sessions = remember { mutableStateListOf<Session>().apply { addAll(SessionStore.load(context)) } }
-    var currentId by rememberSaveable {
+    val agents = remember { mutableStateListOf<Agent>().apply { addAll(AgentStore.load(context)) } }
+    var currentAgentId by remember {
         mutableStateOf(
-            sessions.firstOrNull { it.agentId == AgentStore.currentId(context) }?.id
-                ?: System.currentTimeMillis()
+            AgentStore.currentId(context).takeIf { id -> agents.any { it.id == id } } ?: 0L
+        )
+    }
+    var currentId by remember {
+        mutableStateOf(
+            sessions.firstOrNull { it.agentId == currentAgentId }?.id ?: System.currentTimeMillis()
         )
     }
     var search by rememberSaveable { mutableStateOf("") }
     var pendingDelete by remember { mutableStateOf<Session?>(null) }
-    val agents = remember { mutableStateListOf<Agent>().apply { addAll(AgentStore.load(context)) } }
-    var currentAgentId by rememberSaveable { mutableStateOf(AgentStore.currentId(context)) }
     var showNewAgent by remember { mutableStateOf(false) }
     var pendingImage by remember { mutableStateOf<Uri?>(null) }
     var pendingDeleteAgent by remember { mutableStateOf<Agent?>(null) }
@@ -170,16 +171,25 @@ private fun GuerreiroApp() {
     val currentAgent = agents.firstOrNull { it.id == currentAgentId } ?: AgentStore.principal
     val messages = remember {
         mutableStateListOf<UiMessage>().apply {
-            sessions.firstOrNull { it.agentId == AgentStore.currentId(context) }
+            sessions.firstOrNull { it.id == currentId }
                 ?.messages?.forEach { add(UiMessage(it.role, it.text)) }
         }
+    }
+
+    fun newId(): Long {
+        val maxExisting = (sessions.map { it.id } + agents.map { it.id }).maxOrNull() ?: 0L
+        return maxOf(System.currentTimeMillis(), maxExisting + 1)
     }
 
     fun persist() {
         if (messages.isEmpty()) return
         val now = System.currentTimeMillis()
         val title = sessionTitle(messages.firstOrNull { it.role == "user" }?.text)
-        val existing = sessions.firstOrNull { it.id == currentId }
+        var existing = sessions.firstOrNull { it.id == currentId }
+        if (existing != null && existing.agentId != currentAgentId) {
+            currentId = newId()
+            existing = null
+        }
         if (existing == null) {
             sessions.add(0, Session(currentId, currentAgentId, title, now,
                 messages.map { StoredMessage(it.role, it.text) }.toMutableList()))
@@ -199,7 +209,7 @@ private fun GuerreiroApp() {
     fun newSession() {
         if (busy) { info = "Aguarde a resposta terminar para trocar de sessão."; return }
         persist()
-        currentId = System.currentTimeMillis()
+        currentId = newId()
         messages.clear()
         screen = "chat"
         info = "Nova sessão iniciada."
@@ -216,10 +226,12 @@ private fun GuerreiroApp() {
 
     fun deleteSession(session: Session) {
         if (busy) { info = "Aguarde a resposta terminar para apagar a sessão."; return }
+        val agentName = agents.firstOrNull { it.id == session.agentId }?.name ?: currentAgent.name
+        MemoryVault.deleteSessionNote(context, agentName, session)
         sessions.remove(session)
         SessionStore.save(context, sessions)
         if (session.id == currentId) {
-            currentId = System.currentTimeMillis()
+            currentId = newId()
             messages.clear()
         }
     }
@@ -230,7 +242,7 @@ private fun GuerreiroApp() {
         currentAgentId = agent.id
         AgentStore.saveCurrentId(context, agent.id)
         val latest = sessions.firstOrNull { it.agentId == agent.id }
-        currentId = latest?.id ?: System.currentTimeMillis()
+        currentId = latest?.id ?: newId()
         messages.clear()
         latest?.messages?.forEach { messages.add(UiMessage(it.role, it.text)) }
         screen = "chat"
@@ -260,65 +272,94 @@ private fun GuerreiroApp() {
             Profile.name(app).let { if (it.isBlank()) "" else "\nChame o usuário de $it." }
         WorkService.start(app)
         Agente.job = Agente.scope.launch {
-            try {
-                // Compactação automática: perto de 16 mil tokens estimados,
-                // resume o histórico antigo e mantém as mensagens recentes.
-                val estimated = ContextManager.estimateAll(
-                    messages.map { it.text } + systemPrompt
-                )
-                if (estimated >= ContextManager.COMPACT_AT &&
-                    messages.size > ContextManager.KEEP_RECENT + 2
-                ) {
-                    info = "Compactando contexto..."
-                    try {
-                        val old = messages.dropLast(ContextManager.KEEP_RECENT)
-                        val transcript = old.joinToString("\n\n") {
-                            (if (it.role == "user") "Usuário: " else "Guerreiro: ") + it.text
-                        }
-                        var summary: String? = null
-                        var summaryError: Exception? = null
-                        val summaryModels = (listOf(model) + Providers.knownModels(app, provider)).distinct()
-                        for (summaryModel in summaryModels) {
-                            try {
-                                summary = OpenRouterClient.sendMessage(
-                                    key, summaryModel,
-                                    listOf(ChatTurn("user", transcript)),
-                                    ContextManager.SUMMARY_PROMPT, provider.url
-                                )
+            // Modelos que já falharam nesta tarefa não são tentados de novo a cada etapa.
+            val failedAttempts = mutableSetOf<Pair<String, String>>()
+            val refusedActions = mutableSetOf<String>()
+            var lastCompactedAtSize = -1
+
+            suspend fun compactIfNeeded(): Boolean {
+                val estimated = ContextManager.estimateAll(messages.map { it.text } + systemPrompt)
+                if (estimated < ContextManager.COMPACT_AT) return true
+                if (messages.size == lastCompactedAtSize) return estimated <= ContextManager.LIMIT
+                // Poucas mensagens gigantes também compactam: mantém só a última.
+                val keep = if (messages.size > ContextManager.KEEP_RECENT + 2)
+                    ContextManager.KEEP_RECENT else 1
+                if (messages.size <= keep) return estimated <= ContextManager.LIMIT
+                info = "Compactando contexto..."
+                return try {
+                    val old = messages.dropLast(keep)
+                    val transcript = old.joinToString("\n\n") {
+                        (if (it.role == "user") "Usuário: " else "Guerreiro: ") +
+                            it.text.replace(Regex("(?is)<(thought|thinking|think)>.*?</\\1>"), "").take(6000)
+                    }.take(45_000)
+                    var summary: String? = null
+                    var summaryError: Exception? = null
+                    val summaryModels = (listOf(model) + Providers.knownModels(app, provider)
+                        .filter { Providers.isFree(it) }).distinct().take(5)
+                    for (summaryModel in summaryModels) {
+                        try {
+                            val candidate = OpenRouterClient.sendMessage(
+                                key, summaryModel,
+                                listOf(ChatTurn("user", transcript)),
+                                ContextManager.SUMMARY_PROMPT, provider.url
+                            ).trim()
+                            // Resumo vazio, placeholder ou maior que o original não apaga histórico.
+                            if (candidate.length >= 40 &&
+                                ContextManager.estimate(candidate) < ContextManager.estimate(transcript)
+                            ) {
+                                summary = candidate
                                 break
-                            } catch (e: Exception) {
-                                summaryError = e
                             }
+                            summaryError = IllegalStateException("resumo inválido do modelo")
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            summaryError = e
                         }
-                        if (summary == null) throw (summaryError ?: IllegalStateException("Falha ao resumir."))
-                        val recent = messages.takeLast(ContextManager.KEEP_RECENT)
-                        messages.clear()
-                        messages.add(
-                            UiMessage(
-                                "summary",
-                                "Resumo da conversa até aqui (compactação automática):\n" + summary
-                            )
-                        )
-                        messages.addAll(recent)
-                        persist()
-                        info = "Contexto compactado. Continuando de onde paramos."
-                    } catch (e: kotlinx.coroutines.CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        info = "Não consegui compactar o contexto: " +
-                            (e.message ?: "erro") + ". Histórico original preservado."
                     }
+                    if (summary == null) throw (summaryError ?: IllegalStateException("Falha ao resumir."))
+                    val recent = messages.takeLast(keep)
+                    messages.clear()
+                    messages.add(UiMessage("summary",
+                        "Resumo da conversa até aqui (compactação automática):\n" + summary))
+                    messages.addAll(recent)
+                    lastCompactedAtSize = messages.size
+                    persist()
+                    info = "Contexto compactado. Continuando de onde paramos."
+                    true
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    info = "Não consegui compactar o contexto: " +
+                        (e.message ?: "erro") + ". Histórico original preservado."
+                    estimated <= ContextManager.LIMIT
                 }
+            }
+
+            try {
                 var external = false
                 var finished = false
                 var step = 0
                 while (!finished && step++ < Agente.MAX_STEPS) {
-                    val history = messages.map { msg ->
+                    compactIfNeeded()
+                    // Histórico enviado respeita o orçamento mesmo se compactar falhar:
+                    // corta os mais antigos só do envio, sem apagar da conversa.
+                    val budgetMessages = messages.toMutableList()
+                    while (budgetMessages.size > 1 &&
+                        ContextManager.estimateAll(budgetMessages.map { it.text } + systemPrompt) >
+                        ContextManager.LIMIT
+                    ) {
+                        val dropIndex = budgetMessages.indexOfFirst { it.role != "summary" }
+                        if (dropIndex < 0 || dropIndex == budgetMessages.lastIndex) break
+                        budgetMessages.removeAt(dropIndex)
+                    }
+                    val history = budgetMessages.map { msg ->
                         val dataUrl = msg.imageUri?.let { uri ->
                             runCatching {
                                 val bytes = app.contentResolver.openInputStream(uri)!!.use { it.readBytes() }
                                 val type = app.contentResolver.getType(uri) ?: "image/jpeg"
-                                "data:$type;base64," + Base64.encodeToString(bytes, Base64.NO_WRAP)
+                                if (!type.startsWith("image/")) null
+                                else "data:$type;base64," + Base64.encodeToString(bytes, Base64.NO_WRAP)
                             }.getOrNull()
                         }
                         when (msg.role) {
@@ -328,28 +369,33 @@ private fun GuerreiroApp() {
                         }
                     }
                     val reply = run {
-                        // Regra do Ailson: se a resposta for exatamente
-                        // "Não consegui concluir: O provedor retornou erro...",
-                        // tenta os outros modelos deste provedor; se todos
-                        // retornarem isso, vai para outro provedor com chave salva.
+                        // Regra do Ailson: na mensagem exata de erro do provedor (e em
+                        // limite/sobrecarga/chave/saldo/rede), tenta outros modelos
+                        // GRÁTIS e depois outro provedor com chave salva. Máx. 6 tentativas.
                         val attempts = mutableListOf<Triple<Provider, String, String>>()
                         attempts.add(Triple(provider, model, key))
                         if (Providers.autoFree(app)) {
-                            Providers.knownModels(app, provider)
+                            Providers.freeModels(app, provider)
                                 .filter { it != model }
                                 .forEach { attempts.add(Triple(provider, it, key)) }
                             Providers.all.filter { it.id != provider.id }.forEach { other ->
                                 val otherKey = Providers.keyFor(app, other)
                                 if (!otherKey.isNullOrBlank()) {
-                                    val models = Providers.knownModels(app, other)
-                                        .ifEmpty { listOf(other.model) }
-                                    models.forEach { attempts.add(Triple(other, it, otherKey)) }
+                                    val free = Providers.freeModels(app, other)
+                                    // Sem lista grátis conhecida, só o modelo padrão do
+                                    // provedor (planos free-tier), nunca a lista inteira.
+                                    (free.ifEmpty { listOf(other.model) })
+                                        .forEach { attempts.add(Triple(other, it, otherKey)) }
                                 }
                             }
                         }
+                        val limited = attempts
+                            .filter { (it.first.id to it.second) !in failedAttempts }
+                            .distinctBy { it.first.id to it.second }
+                            .take(6)
                         var result: String? = null
                         var lastError: Exception? = null
-                        for ((attemptProvider, attemptModel, attemptKey) in attempts) {
+                        for ((attemptProvider, attemptModel, attemptKey) in limited) {
                             try {
                                 if (attemptProvider != provider || attemptModel != model) {
                                     info = "Trocando para ${attemptProvider.name} • $attemptModel..."
@@ -357,15 +403,24 @@ private fun GuerreiroApp() {
                                 result = OpenRouterClient.sendMessage(
                                     attemptKey, attemptModel, history, systemPrompt, attemptProvider.url
                                 )
+                                if (result.isNullOrBlank()) {
+                                    throw IllegalStateException("O provedor retornou erro: resposta vazia.")
+                                }
                                 break
                             } catch (e: kotlinx.coroutines.CancellationException) {
                                 throw e
                             } catch (e: Exception) {
                                 lastError = e
+                                failedAttempts.add(attemptProvider.id to attemptModel)
                                 val exact = "Não consegui concluir: " + (e.message ?: "")
-                                val switchable = exact.startsWith("Não consegui concluir: O provedor retornou erro") ||
+                                val switchable =
+                                    exact.startsWith("Não consegui concluir: O provedor retornou erro") ||
                                     exact.contains("Limite de solicitações atingido") ||
-                                    exact.contains("sobrecarregado")
+                                    exact.contains("sobrecarregado") ||
+                                    exact.contains("Chave do provedor inválida") ||
+                                    exact.contains("saldo ou limite") ||
+                                    exact.contains("sem conexão", ignoreCase = true) ||
+                                    exact.contains("resposta vazia")
                                 if (!switchable) throw e
                             }
                         }
@@ -376,13 +431,29 @@ private fun GuerreiroApp() {
                     if (action == null) {
                         finished = true
                         Voice.speak(app, reply)
+                    } else if ((action.type + ":" + action.value) in refusedActions) {
+                        messages.add(UiMessage("assistant",
+                            "Você recusou essa ação e o modelo pediu de novo. Parei aqui para não insistir."))
+                        finished = true
                     } else if (action.type == "lembrar") {
-                        val saved = !external && MemoryVault.remember(app, action.value)
-                        messages.add(UiMessage("tool", if (saved) "Memória salva: ${action.value}"
-                            else "Não salvei (escolha a pasta de memória; fatos vindos da web ou do terminal não são salvos)."))
+                        // Memória permanente só com aprovação do usuário, mesmo se o
+                        // fato veio de página/terminal: ele vê o fato antes de salvar.
+                        val verdict = Agente.execute(app, action)
+                        if (verdict == "lembrar-aprovado") {
+                            val saved = MemoryVault.remember(app, action.value)
+                            messages.add(UiMessage("tool", if (saved) "Memória salva: ${action.value}"
+                                else "Não salvei: escolha a pasta de memória em Configurações e tente de novo."))
+                        } else {
+                            refusedActions.add(action.type + ":" + action.value)
+                            messages.add(UiMessage("tool", verdict))
+                        }
                     } else {
                         external = true
-                        messages.add(UiMessage("tool", Agente.execute(app, action)))
+                        val result = Agente.execute(app, action)
+                        if (result.contains("recusou", ignoreCase = true)) {
+                            refusedActions.add(action.type + ":" + action.value)
+                        }
+                        messages.add(UiMessage("tool", result))
                     }
                     persist()
                 }
@@ -399,6 +470,23 @@ private fun GuerreiroApp() {
         }
     }
 
+    BackHandler {
+        when {
+            drawerState.isOpen -> scope.launch { drawerState.close() }
+            screen != "chat" -> screen = "chat"
+            else -> (context as? android.app.Activity)?.moveTaskToBack(true)
+        }
+    }
+    LaunchedEffect(screen) {
+        modelLabel = Providers.effectiveModel(context)
+        apiKeyPresent = Providers.key(context) != null
+    }
+    LaunchedEffect(info) {
+        if (info.isNotBlank()) {
+            kotlinx.coroutines.delay(7000)
+            info = ""
+        }
+    }
 
     MaterialTheme {
         pendingDelete?.let { session ->
@@ -462,7 +550,7 @@ private fun GuerreiroApp() {
                     TextButton(
                         onClick = {
                             val agent = Agent(
-                                System.currentTimeMillis(),
+                                newId(),
                                 agentName.trim().ifBlank { "Novo agente" },
                                 agentInstruction.trim().ifBlank { AgentStore.principal.instruction }
                             )
@@ -484,11 +572,23 @@ private fun GuerreiroApp() {
         Agente.approval.value?.let { request ->
             androidx.compose.material3.AlertDialog(
                 onDismissRequest = {},
-                title = { Text(if (request.action.type == "terminal") "Executar no Termux?" else "Abrir esta página?") },
+                title = { Text(when (request.action.type) {
+                    "terminal" -> "Executar no Termux?"
+                    "lembrar" -> "Salvar na memória permanente?"
+                    else -> "Abrir esta página?"
+                }) },
                 text = { Text(request.action.value, fontSize = 13.sp,
                     modifier = Modifier.heightIn(max = 300.dp).verticalScroll(androidx.compose.foundation.rememberScrollState())) },
                 confirmButton = { TextButton({ request.answer.complete(true) }) { Text("Permitir", color = Neon) } },
-                dismissButton = { TextButton({ request.answer.complete(false) }) { Text("Recusar") } },
+                dismissButton = {
+                    Row {
+                        TextButton({
+                            request.answer.complete(false)
+                            Agente.job?.cancel()
+                        }) { Text("Parar tarefa", color = Color(0xFFFF6B6B)) }
+                        TextButton({ request.answer.complete(false) }) { Text("Recusar") }
+                    }
+                },
                 containerColor = Panel, titleContentColor = TextMain, textContentColor = TextMuted
             )
         }
@@ -506,11 +606,23 @@ private fun GuerreiroApp() {
                         pendingDeleteAgent = null
                         if (busy) { info = "Aguarde a resposta terminar para excluir o agente." }
                         else {
+                            sessions.filter { it.agentId == agent.id }.forEach {
+                                MemoryVault.deleteSessionNote(context, agent.name, it)
+                            }
                             agents.remove(agent)
                             AgentStore.save(context, agents)
                             sessions.removeAll { it.agentId == agent.id }
                             SessionStore.save(context, sessions)
-                            if (currentAgentId == agent.id) selectAgent(AgentStore.principal)
+                            if (currentAgentId == agent.id) {
+                                // Sem persist(): as mensagens atuais eram do agente excluído.
+                                messages.clear()
+                                currentAgentId = 0L
+                                AgentStore.saveCurrentId(context, 0L)
+                                val latest = sessions.firstOrNull { it.agentId == 0L }
+                                currentId = latest?.id ?: newId()
+                                latest?.messages?.forEach { messages.add(UiMessage(it.role, it.text)) }
+                                screen = "chat"
+                            }
                         }
                     }) { Text("Excluir", color = Color(0xFFFF6B6B), fontWeight = FontWeight.Bold) }
                 },
@@ -592,6 +704,11 @@ private fun GuerreiroApp() {
                     }
                     Spacer(Modifier.height(6.dp))
                     Text("AGENTES", color = TextMuted, fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp)
+                    Column(
+                        Modifier.heightIn(max = 230.dp)
+                            .verticalScroll(androidx.compose.foundation.rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
                     agents.forEach { agent ->
                         Row(
                             Modifier.fillMaxWidth()
@@ -609,6 +726,7 @@ private fun GuerreiroApp() {
                                 }
                             }
                         }
+                    }
                     }
                     Row(
                         Modifier.fillMaxWidth().clickable { showNewAgent = true }
@@ -725,9 +843,12 @@ private fun GuerreiroApp() {
                             }
                         },
                         actions = {
+                            val memoryTokens = remember(screen) {
+                                ContextManager.estimate(MemoryVault.memoryText(context))
+                            }
                             val contextTokens = ContextManager.estimateAll(
                                 messages.map { it.text } + currentAgent.instruction + Agente.PROMPT
-                            )
+                            ) + memoryTokens + messages.count { it.imageUri != null } * 1000
                             var showContext by remember { mutableStateOf(false) }
                             val dotColor = when (ContextManager.level(contextTokens)) {
                                 2 -> Color(0xFFFF6B6B)
@@ -777,7 +898,7 @@ private fun GuerreiroApp() {
                                 pendingImage = pendingImage,
                                 onImagePicked = { pendingImage = it },
                                 onRemoveImage = { pendingImage = null },
-                                onSend = { sendText(input) },
+                                onSend = { sendText(it) },
                                 busy = busy,
                                 onStop = { Agente.job?.cancel() }
                             )
@@ -807,7 +928,7 @@ private fun GuerreiroApp() {
                         info = info,
                         onInfoDismiss = { info = "" },
                         onOpenSettings = { screen = "settings" },
-                        onSuggestion = { input = it }
+                        onSuggestion = { input = if (input.isBlank()) it else input.trimEnd() + " " + it }
                     )
                 }
             }
@@ -861,7 +982,10 @@ private fun ChatScreen(
     val listState = rememberLazyListState()
     LaunchedEffect(messages.size, busy) {
         val lastIndex = messages.lastIndex + if (busy) 1 else 0
-        if (lastIndex >= 0) listState.animateScrollToItem(lastIndex)
+        val visibleLast = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+        if (lastIndex >= 0 && visibleLast >= lastIndex - 2) {
+            listState.animateScrollToItem(lastIndex)
+        }
     }
     Column(modifier.fillMaxSize().background(Bg)) {
         AnimatedVisibility(visible = info.isNotBlank(), enter = fadeIn(), exit = fadeOut()) {
@@ -966,6 +1090,53 @@ private fun ChatScreen(
     }
 }
 
+/** Markdown básico sem biblioteca: **negrito**, `código`, # títulos e listas. */
+private fun renderMarkdown(text: String): androidx.compose.ui.text.AnnotatedString {
+    val builder = androidx.compose.ui.text.AnnotatedString.Builder()
+    text.lines().forEachIndexed { index, rawLine ->
+        if (index > 0) builder.append("\n")
+        var line = rawLine
+        val heading = Regex("^#{1,6}\\s+").find(line)
+        val bullet = Regex("^\\s*[-*]\\s+").find(line)
+        when {
+            heading != null -> line = line.removeRange(heading.range)
+            bullet != null -> { builder.append("•  "); line = line.removeRange(bullet.range) }
+        }
+        var i = 0
+        while (i < line.length) {
+            when {
+                line.startsWith("**", i) -> {
+                    val close = line.indexOf("**", i + 2)
+                    if (close > i + 2) {
+                        builder.pushStyle(androidx.compose.ui.text.SpanStyle(fontWeight = FontWeight.Bold))
+                        builder.append(line.substring(i + 2, close))
+                        builder.pop()
+                        i = close + 2
+                    } else { builder.append(line[i].toString()); i++ }
+                }
+                line[i] == '`' && !line.startsWith("```", i) -> {
+                    val close = line.indexOf('`', i + 1)
+                    if (close > i + 1) {
+                        builder.pushStyle(androidx.compose.ui.text.SpanStyle(
+                            fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace, color = Neon))
+                        builder.append(line.substring(i + 1, close))
+                        builder.pop()
+                        i = close + 1
+                    } else { builder.append(line[i].toString()); i++ }
+                }
+                else -> { builder.append(line[i].toString()); i++ }
+            }
+        }
+        if (heading != null) {
+            builder.addStyle(
+                androidx.compose.ui.text.SpanStyle(fontWeight = FontWeight.Bold, fontSize = 16.sp),
+                builder.length - line.replace("**", "").length, builder.length
+            )
+        }
+    }
+    return builder.toAnnotatedString()
+}
+
 @Composable
 private fun MessageBubble(message: UiMessage) {
     val user = message.role == "user"
@@ -980,7 +1151,15 @@ private fun MessageBubble(message: UiMessage) {
                 .border(1.dp, if (user) Color(0xFF1D5FA8) else Border, RoundedCornerShape(16.dp))
                 .padding(13.dp)
         ) {
-            Text(if (user) "Você" else if (message.role == "summary") "CONTEXTO COMPACTADO" else "GUERREIRO", color = if (user) Neon else TextMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+            Text(
+                when (message.role) {
+                    "user" -> "Você"
+                    "summary" -> "CONTEXTO COMPACTADO"
+                    "tool" -> "RESULTADO"
+                    else -> "GUERREIRO"
+                },
+                color = if (user) Neon else TextMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold
+            )
             Spacer(Modifier.height(5.dp))
             message.imageUri?.let { uri ->
                 coil.compose.AsyncImage(
@@ -992,10 +1171,27 @@ private fun MessageBubble(message: UiMessage) {
                 )
                 Spacer(Modifier.height(6.dp))
             }
+            // Pensamento recolhido (qualquer caixa/variação de tag).
+            val thoughtMatch = Regex("(?is)<(thought|thinking|think)>(.*?)</\\1>").find(message.text)
+            var display = message.text
+            if (thoughtMatch != null) {
+                var showThought by remember(message.text) { mutableStateOf(false) }
+                TextButton(onClick = { showThought = !showThought }) {
+                    Text("Pensamento " + if (showThought) "▲" else "▼",
+                        color = TextMuted, fontSize = 12.sp)
+                }
+                if (showThought) {
+                    Text(thoughtMatch.groupValues[2].trim(),
+                        color = TextMuted, fontSize = 12.sp, lineHeight = 18.sp)
+                    Spacer(Modifier.height(8.dp))
+                }
+                display = display.replace(thoughtMatch.value, "")
+            }
+            // Ação do agente recolhida com nome e símbolo.
             val actionMatch = Regex("(?s)(?:```|''')\\s*(terminal|navegar|lembrar)\\s*\\n.*?(?:```|'''|$)")
-                .find(message.text)
+                .find(display)
             if (actionMatch != null && message.role == "assistant") {
-                var showAction by remember { mutableStateOf(false) }
+                var showAction by remember(message.text) { mutableStateOf(false) }
                 val label = when (actionMatch.groupValues[1]) {
                     "navegar" -> "Pesquisando 🔍"
                     "terminal" -> "Terminal ⏣"
@@ -1007,31 +1203,23 @@ private fun MessageBubble(message: UiMessage) {
                 if (showAction) {
                     Text(actionMatch.value.trim(), color = TextMuted, fontSize = 12.sp, lineHeight = 18.sp)
                 }
+                display = display.replace(actionMatch.value, "")
             }
-            val thoughtMatch = Regex("(?s)<thought>(.*?)</thought>").find(message.text)
-            if (thoughtMatch != null) {
-                var showThought by remember { mutableStateOf(false) }
-                TextButton(onClick = { showThought = !showThought }) {
+            val visible = display.trim()
+            if (visible.isNotBlank()) {
+                // Resultado de ferramenta e resumo longos nascem recolhidos.
+                if ((message.role == "tool" || message.role == "summary") && visible.length > 280) {
+                    var expanded by remember(message.text) { mutableStateOf(false) }
                     Text(
-                        "Pensamento " + if (showThought) "▲" else "▼",
-                        color = TextMuted, fontSize = 12.sp
+                        renderMarkdown(if (expanded) visible else visible.take(280) + "…"),
+                        color = TextMain, fontSize = 14.sp, lineHeight = 21.sp
                     )
-                }
-                if (showThought) {
-                    Text(
-                        thoughtMatch.groupValues[1].trim(),
-                        color = TextMuted, fontSize = 12.sp, lineHeight = 18.sp
-                    )
-                    Spacer(Modifier.height(8.dp))
-                }
-                Text(
-                    message.text.replace(thoughtMatch.value, "").replace(actionMatch?.value ?: "", "").trim(),
-                    color = TextMain, fontSize = 14.sp, lineHeight = 21.sp
-                )
-            } else {
-                val visible = message.text.replace(actionMatch?.value ?: "", "").trim()
-                if (visible.isNotBlank()) {
-                    Text(visible, color = TextMain, fontSize = 14.sp, lineHeight = 21.sp)
+                    TextButton(onClick = { expanded = !expanded }) {
+                        Text(if (expanded) "Mostrar menos ▲" else "Mostrar tudo ▼",
+                            color = Neon, fontSize = 12.sp)
+                    }
+                } else {
+                    Text(renderMarkdown(visible), color = TextMain, fontSize = 14.sp, lineHeight = 21.sp)
                 }
             }
         }
@@ -1046,16 +1234,13 @@ private fun ChatComposer(
     pendingImage: Uri?,
     onImagePicked: (Uri) -> Unit,
     onRemoveImage: () -> Unit,
-    onSend: () -> Unit,
+    onSend: (String) -> Unit,
     onBrowser: () -> Unit,
     busy: Boolean = false,
     onStop: () -> Unit = {}
 ) {
     var showAttachMenu by remember { mutableStateOf(false) }
     val photoPicker = rememberLauncherForActivityResult(
-        ActivityResultContracts.GetContent()
-    ) { uri -> if (uri != null) onImagePicked(uri) }
-    val filePicker = rememberLauncherForActivityResult(
         ActivityResultContracts.GetContent()
     ) { uri -> if (uri != null) onImagePicked(uri) }
     Column(
@@ -1088,9 +1273,6 @@ private fun ChatComposer(
                 AttachOption(Icons.Default.PhotoLibrary, "Foto") {
                     showAttachMenu = false; photoPicker.launch("image/*")
                 }
-                AttachOption(Icons.Default.Description, "Arquivo") {
-                    showAttachMenu = false; filePicker.launch("*/*")
-                }
             }
         }
         Row(
@@ -1101,20 +1283,21 @@ private fun ChatComposer(
             IconButton(onClick = { showAttachMenu = !showAttachMenu }, enabled = enabled, modifier = Modifier.size(36.dp)) {
                 Icon(Icons.Default.Add, contentDescription = "Anexar", tint = TextMuted, modifier = Modifier.size(22.dp))
             }
-            IconButton(onClick = onBrowser, modifier = Modifier.size(36.dp)) {
+            IconButton(onClick = onBrowser, enabled = enabled, modifier = Modifier.size(36.dp)) {
                 Text("🌐")
             }
             IconButton(onClick = { Voice.enabled.value = !Voice.enabled.value; Voice.stop() }, modifier = Modifier.size(36.dp)) {
                 Text(if (Voice.enabled.value) "🔊" else "🔇")
             }
             MicButton(enabled) { spoken ->
-                onValueChange(if (value.isBlank()) spoken else "$value $spoken")
-                if (Voice.enabled.value) onSend()
+                val combined = if (value.isBlank()) spoken else "$value $spoken"
+                if (Voice.enabled.value && spoken.isNotBlank()) onSend(combined)
+                else onValueChange(combined)
             }
             BasicTextField(
                 value = value,
                 onValueChange = onValueChange,
-                modifier = Modifier.weight(1f).padding(vertical = 8.dp),
+                modifier = Modifier.weight(1f).heightIn(max = 120.dp).padding(vertical = 8.dp),
                 enabled = enabled,
                 textStyle = TextStyle(color = TextMain, fontSize = 14.sp, lineHeight = 20.sp),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
@@ -1135,7 +1318,7 @@ private fun ChatComposer(
                 }
             } else {
                 IconButton(
-                    onClick = onSend,
+                    onClick = { onSend(value) },
                     enabled = canSend,
                     modifier = Modifier.size(42.dp).background(if (canSend) Neon else Color(0xFF1A2C47), CircleShape)
                 ) {
@@ -1201,7 +1384,7 @@ private fun BottomNav(screen: String, onSelect: (String) -> Unit) {
     NavigationBar(containerColor = Panel) {
         items.forEach { (route, label, icon) ->
             NavigationBarItem(
-                selected = screen == route,
+                selected = screen == route || (route == "chat" && screen in listOf("settings", "perfil", "terminal")),
                 onClick = { onSelect(route) },
                 icon = { Icon(icon, contentDescription = label) },
                 label = { Text(label, fontSize = 11.sp) },

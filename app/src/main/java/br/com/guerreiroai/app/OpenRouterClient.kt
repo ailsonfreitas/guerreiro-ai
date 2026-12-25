@@ -1,20 +1,23 @@
 package br.com.guerreiroai.app
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 
- data class ChatTurn(val role: String, val content: String, val imageDataUrl: String? = null)
+data class ChatTurn(val role: String, val content: String, val imageDataUrl: String? = null)
 
 object OpenRouterClient {
-    private const val CHAT_URL = "https://openrouter.ai/api/v1/chat/completions"
+    private const val DEFAULT_BASE_URL = "https://openrouter.ai/api/v1"
     private const val SYSTEM_PROMPT = "Você é o GUERREIRO AI, um assistente pessoal inteligente, leal, adaptável e objetivo. Ajude a planejar e resolver tarefas com clareza. Não afirme que executou ações externas ou criou arquivos quando isso não aconteceu."
 
-    suspend fun sendMessage(apiKey: String, model: String, history: List<ChatTurn>, systemPrompt: String = SYSTEM_PROMPT, baseUrl: String = "https://openrouter.ai/api/v1"): String =
+    suspend fun sendMessage(apiKey: String, model: String, history: List<ChatTurn>, systemPrompt: String = SYSTEM_PROMPT, baseUrl: String = DEFAULT_BASE_URL): String =
         withContext(Dispatchers.IO) {
+            currentCoroutineContext().ensureActive()
             val messages = JSONArray().apply {
                 put(JSONObject().put("role", "system").put("content", systemPrompt))
                 history.forEach { turn ->
@@ -35,40 +38,43 @@ object OpenRouterClient {
                 .put("model", model)
                 .put("messages", messages)
                 .put("temperature", 0.7)
-            request(apiKey, body, "$baseUrl/chat/completions")
+            // Sem retry interno: em 429/503 quem reage é o fallback, trocando de
+            // modelo/provedor na hora — e o botão Parar não fica preso em espera.
+            requestOnce(apiKey, body, "$baseUrl/chat/completions")
         }
 
-    suspend fun testConnection(apiKey: String): String = withContext(Dispatchers.IO) {
-        val messages = JSONArray()
-            .put(JSONObject().put("role", "user").put("content", "Responda somente: conexão OK."))
-        val body = JSONObject()
-            .put("model", "openrouter/free")
-            .put("messages", messages)
-            .put("max_tokens", 20)
-        request(apiKey, body)
-    }
-
-    private fun request(apiKey: String, body: JSONObject, url: String = CHAT_URL): String {
-        var lastError: Exception? = null
-        repeat(3) { attempt ->
-            try {
-                return requestOnce(apiKey, body, url)
-            } catch (e: IllegalStateException) {
-                lastError = e
-                val msg = e.message.orEmpty()
-                val retryable = msg.contains("503") || msg.contains("429") ||
-                    msg.contains("Limite de solicitações")
-                if (!retryable || attempt == 2) throw e
-                Thread.sleep(2000L * (attempt + 1))
-            }
+    /** Teste rápido de conexão com qualquer provedor compatível (padrão: OpenRouter grátis). */
+    suspend fun testConnection(apiKey: String, baseUrl: String = DEFAULT_BASE_URL, model: String = "openrouter/free"): String =
+        withContext(Dispatchers.IO) {
+            val messages = JSONArray()
+                .put(JSONObject().put("role", "user").put("content", "Responda somente: conexão OK."))
+            val body = JSONObject()
+                .put("model", model)
+                .put("messages", messages)
+                .put("max_tokens", 20)
+            requestOnce(apiKey, body, "$baseUrl/chat/completions")
         }
-        throw lastError ?: IllegalStateException("Falha ao falar com o provedor.")
+
+    /**
+     * Normaliza o raciocínio interno para `<thought>...</thought>`, que a tela
+     * mostra recolhido: aceita think/thinking/thought/reasoning, qualquer caixa,
+     * com ou sem atributos. Fecha a tag se o modelo esquecer de fechar.
+     */
+    internal fun normalizeThoughts(content: String): String {
+        var text = Regex("""(?i)<(/?)\s*(?:think|thinking|thought|reasoning)\b[^>]*>""")
+            .replace(content) { if (it.groupValues[1] == "/") "</thought>" else "<thought>" }
+            .trim()
+        val opens = text.split("<thought>").size - 1
+        val closes = text.split("</thought>").size - 1
+        if (opens > closes) text += "</thought>".repeat(opens - closes)
+        return text
     }
 
     private fun requestOnce(apiKey: String, body: JSONObject, url: String): String {
+        val model = body.optString("model")
         val connection = (URL(url).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
-            connectTimeout = 20_000
+            connectTimeout = 15_000
             readTimeout = 60_000
             doOutput = true
             setRequestProperty("Authorization", "Bearer $apiKey")
@@ -85,27 +91,46 @@ object OpenRouterClient {
             val responseText = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
             if (code !in 200..299) {
                 val detail = runCatching {
-                    JSONObject(responseText).optJSONObject("error")?.optString("message")
+                    val error = JSONObject(responseText).opt("error")
+                    if (error is JSONObject) error.optString("message") else error?.toString().orEmpty()
                 }.getOrNull().orEmpty()
+                val suffix = if (detail.isNotBlank()) " Detalhe do provedor: $detail" else ""
                 throw IllegalStateException(
                     when (code) {
-                        401 -> "Chave do provedor inválida ou sem autorização. Confira a chave nas Configurações."
-                        402 -> "O provedor recusou a solicitação por saldo ou limite da conta."
-                        429 -> "Limite de solicitações atingido (429). Tente novamente mais tarde."
-                        503 -> "O provedor está sobrecarregado agora (503). Tente de novo em alguns segundos ou troque o modelo na setinha do topo."
-                        else -> "O provedor retornou erro HTTP $code${if (detail.isNotBlank()) ": $detail" else "."}"
+                        400 -> "O provedor recusou o pedido (400). O modelo $model pode não aceitar esta conversa.$suffix"
+                        401 -> "Chave do provedor inválida ou sem autorização (401). Confira a chave nas Configurações.$suffix"
+                        402 -> "Saldo ou limite da conta insuficiente no provedor (402). Troque de provedor ou aguarde a cota renovar.$suffix"
+                        403 -> "Acesso negado pelo provedor (403). A chave pode não ter permissão para o modelo $model.$suffix"
+                        404 -> "Modelo não encontrado no provedor (404): $model. Escolha outro modelo.$suffix"
+                        429 -> "Limite de solicitações atingido (429). Tente novamente mais tarde ou troque de modelo.$suffix"
+                        503 -> "O provedor está sobrecarregado agora (503). Tente de novo em alguns segundos ou troque o modelo na setinha do topo.$suffix"
+                        else -> "O provedor retornou erro HTTP $code.$suffix"
                     }
                 )
             }
-            val json = JSONObject(responseText)
-            val content = json.optJSONArray("choices")
-                ?.optJSONObject(0)
-                ?.optJSONObject("message")
-                ?.optString("content")
-                .orEmpty()
-            // Normaliza o raciocínio interno para a tela mostrar recolhido.
-            val normalized = content.replace("<think>", "<thought>").replace("</think>", "</thought>").trim()
-            normalized.ifBlank { "O modelo respondeu sem conteúdo de texto." }
+            val json = runCatching { JSONObject(responseText) }.getOrElse {
+                throw IllegalStateException(
+                    "O provedor retornou erro: resposta inválida (HTTP $code) do modelo $model."
+                )
+            }
+            val message = json.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")
+            // Content pode vir como texto ou como lista de partes {type:text, text:...}.
+            val content = when (val raw = message?.opt("content")) {
+                is String -> raw
+                is JSONArray -> (0 until raw.length()).joinToString("") {
+                    raw.optJSONObject(it)?.optString("text").orEmpty()
+                }
+                else -> ""
+            }
+            val normalized = normalizeThoughts(content)
+            // 200 sem texto é falha do modelo, não resposta: lança para o fallback
+            // tentar outro modelo em vez de mostrar um balão vazio.
+            if (normalized.isBlank() || normalized == "<thought></thought>") {
+                throw IllegalStateException(
+                    "O provedor retornou erro: resposta vazia (HTTP $code) do modelo $model."
+                )
+            }
+            normalized
         } finally {
             connection.disconnect()
         }

@@ -12,8 +12,8 @@ android {
         applicationId = "br.com.guerreiroai.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 27
-        versionName = "0.9.7"
+        versionCode = 28
+        versionName = "1.0.0"
     }
 
     buildFeatures {
@@ -34,6 +34,12 @@ android {
     buildTypes {
         // Encolhe o APK removendo código e recursos não usados (ex.: ícones).
         debug {
+            signingConfig = signingConfigs.getByName("guerreiro")
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+        }
+        release {
             signingConfig = signingConfigs.getByName("guerreiro")
             isMinifyEnabled = true
             isShrinkResources = true
