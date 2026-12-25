@@ -59,7 +59,7 @@ object Agente {
         // Aceita crases ou aspas e bloco sem fechamento.
         // Sem cerca também vale para navegar: linha "navegar" + URL https,
         // e nada mais na resposta (modelo pequeno esquece as crases).
-        Regex("(?i)^navegar[ \t]*\r?\n?[ \t]*(https://[^\s<>\"')\]]+)[ \t]*$")
+        Regex("(?i)^navegar[ \t]*\r?\n?[ \t]*(https://[^\\s<>\"')\\]]+)[ \t]*$")
             .find(clean)?.let { bare ->
                 val url = bare.groupValues[1].trimEnd('.', ',', ';', ':', '!', '?')
                 return Action("navegar", "https://" + url.substring(8))
