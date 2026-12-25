@@ -45,6 +45,19 @@ import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.CheckCircleOutline
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Flight
+import androidx.compose.material.icons.filled.BarChart
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
@@ -91,20 +104,20 @@ import coil.compose.AsyncImage
 import coil.decode.GifDecoder
 import coil.decode.ImageDecoderDecoder
 
-private val Bg = Color(0xFF050806)
-private val Panel = Color(0xFF0C1510)
-private val Panel2 = Color(0xFF111D15)
-private val Neon = Color(0xFF65FF83)
-private val NeonDim = Color(0xFF2EA84C)
-private val TextMain = Color(0xFFEAF5ED)
-private val TextMuted = Color(0xFF8FA397)
-private val Border = Color(0xFF1C3C28)
+private val Bg = Color(0xFF020610)
+private val Panel = Color(0xFF0A1428)
+private val Panel2 = Color(0xFF101E3A)
+private val Neon = Color(0xFF3D9BFF)
+private val NeonDim = Color(0xFF1D6FD1)
+private val TextMain = Color(0xFFF2F7FF)
+private val TextMuted = Color(0xFF93A7C4)
+private val Border = Color(0xFF1E3A66)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.statusBarColor = android.graphics.Color.rgb(5, 8, 6)
-        window.navigationBarColor = android.graphics.Color.rgb(5, 8, 6)
+        window.statusBarColor = android.graphics.Color.rgb(2, 6, 16)
+        window.navigationBarColor = android.graphics.Color.rgb(2, 6, 16)
         setContent { GuerreiroApp() }
     }
 }
@@ -125,6 +138,39 @@ private fun GuerreiroApp() {
     var autoModel by rememberSaveable { mutableStateOf(true) }
     var manualModel by rememberSaveable { mutableStateOf("openrouter/free") }
     val messages = remember { mutableStateListOf<UiMessage>() }
+
+    fun sendText(raw: String) {
+        val text = raw.trim()
+        if (text.isEmpty() || busy) return
+        input = ""
+        messages.add(UiMessage("user", text))
+        val key = SecureKeyStore.read(context)
+        if (key.isNullOrBlank()) {
+            messages.add(UiMessage("assistant", "Antes de conversar, abra Configurações e salve sua chave OpenRouter."))
+            return
+        }
+        busy = true
+        val model = if (autoModel) "openrouter/free" else manualModel.trim().ifBlank { "openrouter/free" }
+        val history = messages.map { ChatTurn(it.role, it.text) }
+        scope.launch {
+            try {
+                val reply = try {
+                    OpenRouterClient.sendMessage(key, model, history)
+                } catch (firstError: Exception) {
+                    if (!autoModel && model != "openrouter/free") {
+                        info = "O modelo escolhido falhou. Tentando o roteador gratuito..."
+                        OpenRouterClient.sendMessage(key, "openrouter/free", history)
+                    } else throw firstError
+                }
+                messages.add(UiMessage("assistant", reply))
+            } catch (e: Exception) {
+                messages.add(UiMessage("assistant", "Não consegui concluir a solicitação: ${e.message ?: "erro de conexão"}"))
+            } finally {
+                busy = false
+            }
+        }
+    }
+
 
     MaterialTheme {
         ModalNavigationDrawer(
@@ -167,7 +213,7 @@ private fun GuerreiroApp() {
                     Text("CONVERSAS", color = TextMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp)
                     Text("Conversa atual", color = TextMain, modifier = Modifier.fillMaxWidth().background(Panel2, RoundedCornerShape(10.dp)).padding(12.dp))
                     Spacer(Modifier.weight(1f))
-                    Text("Versão inicial 0.1.0", color = TextMuted, fontSize = 11.sp)
+                    Text("Versão 0.2.0", color = TextMuted, fontSize = 11.sp)
                 }
             },
             gesturesEnabled = true
@@ -201,49 +247,21 @@ private fun GuerreiroApp() {
                     )
                 },
                 bottomBar = {
-                    if (screen == "chat") {
-                        ChatComposer(
-                            value = input,
-                            onValueChange = { input = it },
-                            enabled = !busy,
-                            onSend = {
-                                val text = input.trim()
-                                if (text.isNotEmpty() && !busy) {
-                                    input = ""
-                                    messages.add(UiMessage("user", text))
-                                    val key = SecureKeyStore.read(context)
-                                    if (key.isNullOrBlank()) {
-                                        messages.add(UiMessage("assistant", "Antes de conversar, abra Configurações e salve sua chave OpenRouter."))
-                                    } else {
-                                        busy = true
-                                        val model = if (autoModel) "openrouter/free" else manualModel.trim().ifBlank { "openrouter/free" }
-                                        val history = messages.map { ChatTurn(it.role, it.text) }
-                                        scope.launch {
-                                            try {
-                                                val reply = try {
-                                                    OpenRouterClient.sendMessage(key, model, history)
-                                                } catch (firstError: Exception) {
-                                                    if (!autoModel && model != "openrouter/free") {
-                                                        info = "O modelo escolhido falhou. Tentando o roteador gratuito..."
-                                                        OpenRouterClient.sendMessage(key, "openrouter/free", history)
-                                                    } else throw firstError
-                                                }
-                                                messages.add(UiMessage("assistant", reply))
-                                            } catch (e: Exception) {
-                                                messages.add(UiMessage("assistant", "Não consegui concluir a solicitação: ${e.message ?: "erro de conexão"}"))
-                                            } finally {
-                                                busy = false
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        )
+                    Column {
+                        if (screen == "chat") {
+                            ChatComposer(
+                                value = input,
+                                onValueChange = { input = it },
+                                enabled = !busy,
+                                onSend = { sendText(input) }
+                            )
+                        }
+                        BottomNav(screen) { screen = it }
                     }
                 }
             ) { padding ->
                 when (screen) {
-                    "settings" -> SettingsScreen(
+                    "settings", "perfil" -> SettingsScreen(
                         modifier = Modifier.padding(padding),
                         onKeyStateChanged = { apiKeyPresent = it },
                         autoModel = autoModel,
@@ -253,13 +271,16 @@ private fun GuerreiroApp() {
                         onOpenTerminal = { screen = "terminal" }
                     )
                     "terminal" -> TerminalPlaceholder(Modifier.padding(padding), onBack = { screen = "settings" })
+                    "tarefas" -> SoonScreen(Modifier.padding(padding), "Tarefas", "Aqui vão ficar suas tarefas e o andamento delas, como na referência. Chega na próxima etapa.")
+                    "projetos" -> SoonScreen(Modifier.padding(padding), "Projetos", "Aqui vão ficar seus projetos organizados. Chega numa próxima etapa.")
                     else -> ChatScreen(
                         modifier = Modifier.padding(padding),
                         messages = messages,
                         busy = busy,
                         info = info,
                         onInfoDismiss = { info = "" },
-                        onOpenSettings = { screen = "settings" }
+                        onOpenSettings = { screen = "settings" },
+                        onSuggestion = { sendText(it) }
                     )
                 }
             }
@@ -304,7 +325,7 @@ private fun WarriorWorkingAnimation(modifier: Modifier = Modifier) {
 private fun Emblem(size: Int) {
     Box(
         Modifier.size(size.dp)
-            .background(Brush.linearGradient(listOf(Color(0xFF143D20), Color(0xFF07100A))), CircleShape)
+            .background(Brush.linearGradient(listOf(Color(0xFF123A6E), Color(0xFF04101F))), CircleShape)
             .border(1.dp, NeonDim, CircleShape),
         contentAlignment = Alignment.Center
     ) {
@@ -319,7 +340,8 @@ private fun ChatScreen(
     busy: Boolean,
     info: String,
     onInfoDismiss: () -> Unit,
-    onOpenSettings: () -> Unit
+    onOpenSettings: () -> Unit,
+    onSuggestion: (String) -> Unit
 ) {
     val listState = rememberLazyListState()
     LaunchedEffect(messages.size, busy) {
@@ -340,29 +362,62 @@ private fun ChatScreen(
             }
         }
         if (messages.isEmpty()) {
-            Column(
-                Modifier.fillMaxSize().padding(horizontal = 28.dp),
+            LazyColumn(
+                Modifier.fillMaxSize().padding(horizontal = 20.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Image(
-                    painter = painterResource(R.drawable.hero_portrait),
-                    contentDescription = "GUERREIRO AI",
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier.fillMaxWidth().height(255.dp)
-                )
-                Spacer(Modifier.height(12.dp))
-                Text("O que vamos construir hoje?", color = TextMain, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
-                Spacer(Modifier.height(10.dp))
-                Text(
-                    "Sou o Guerreiro. Conte seu objetivo e vamos trabalhar nele juntos.",
-                    color = TextMuted, fontSize = 14.sp, lineHeight = 21.sp
-                )
-                Spacer(Modifier.height(22.dp))
-                OutlinedButton(onClick = onOpenSettings, border = androidx.compose.foundation.BorderStroke(1.dp, Border)) {
-                    Icon(Icons.Default.Bolt, contentDescription = null, tint = Neon)
-                    Spacer(Modifier.width(7.dp))
-                    Text("Configurar conexão", color = Neon)
+                item {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Image(
+                            painter = painterResource(R.drawable.hero_portrait),
+                            contentDescription = "GUERREIRO AI",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxWidth().height(230.dp)
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Text("O que você quer", color = TextMain, fontSize = 30.sp, fontWeight = FontWeight.Bold)
+                        Row {
+                            Text("que eu ", color = TextMain, fontSize = 30.sp, fontWeight = FontWeight.Bold)
+                            Text("faça?", color = Neon, fontSize = 30.sp, fontWeight = FontWeight.Bold)
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            "Seu agente para pesquisar, criar e executar tarefas.",
+                            color = TextMuted, fontSize = 14.sp, lineHeight = 20.sp
+                        )
+                        Spacer(Modifier.height(14.dp))
+                        OutlinedButton(onClick = onOpenSettings, border = androidx.compose.foundation.BorderStroke(1.dp, Border)) {
+                            Icon(Icons.Default.Bolt, contentDescription = null, tint = Neon)
+                            Spacer(Modifier.width(7.dp))
+                            Text("Configurar conexão", color = Neon)
+                        }
+                        Spacer(Modifier.height(18.dp))
+                        Row(Modifier.fillMaxWidth()) {
+                            Text("Sugestões para você", color = TextMain, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+                item {
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        SuggestionCard(Modifier.weight(1f), Icons.Default.Description, "Pesquisar e resumir", "Encontre informações e crie um resumo") {
+                            onSuggestion("Pesquise e resuma para mim: ")
+                        }
+                        SuggestionCard(Modifier.weight(1f), Icons.Default.Flight, "Planejar viagem", "Monte um roteiro completo pra você") {
+                            onSuggestion("Planeje uma viagem para mim: ")
+                        }
+                    }
+                }
+                item {
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        SuggestionCard(Modifier.weight(1f), Icons.Default.BarChart, "Analisar dados", "Transforme números em insights") {
+                            onSuggestion("Analise estes dados para mim: ")
+                        }
+                        SuggestionCard(Modifier.weight(1f), Icons.Default.AutoAwesome, "Criar conteúdo", "Posts, textos, e-mails e mais") {
+                            onSuggestion("Crie um conteúdo para mim: ")
+                        }
+                    }
+                    Spacer(Modifier.height(16.dp))
                 }
             }
         } else {
@@ -408,8 +463,8 @@ private fun MessageBubble(message: UiMessage) {
         }
         Column(
             Modifier.widthIn(max = 300.dp)
-                .background(if (user) Color(0xFF14281A) else Panel, RoundedCornerShape(16.dp))
-                .border(1.dp, if (user) Color(0xFF245C34) else Border, RoundedCornerShape(16.dp))
+                .background(if (user) Color(0xFF0E2A52) else Panel, RoundedCornerShape(16.dp))
+                .border(1.dp, if (user) Color(0xFF1D5FA8) else Border, RoundedCornerShape(16.dp))
                 .padding(13.dp)
         ) {
             Text(if (user) "Você" else "GUERREIRO", color = if (user) Neon else TextMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
@@ -431,6 +486,12 @@ private fun ChatComposer(value: String, onValueChange: (String) -> Unit, enabled
                 .border(1.dp, Border, RoundedCornerShape(22.dp)).padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            Icon(Icons.Default.Add, contentDescription = null, tint = TextMuted, modifier = Modifier.size(22.dp))
+            Spacer(Modifier.width(6.dp))
+            Icon(Icons.Default.AttachFile, contentDescription = null, tint = TextMuted, modifier = Modifier.size(20.dp))
+            Spacer(Modifier.width(6.dp))
+            Icon(Icons.Default.Mic, contentDescription = null, tint = TextMuted, modifier = Modifier.size(20.dp))
+            Spacer(Modifier.width(8.dp))
             BasicTextField(
                 value = value,
                 onValueChange = onValueChange,
@@ -440,7 +501,7 @@ private fun ChatComposer(value: String, onValueChange: (String) -> Unit, enabled
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
                 decorationBox = { inner ->
                     Box {
-                        if (value.isEmpty()) Text("Fale com o Guerreiro...", color = TextMuted, fontSize = 14.sp)
+                        if (value.isEmpty()) Text("Descreva sua tarefa...", color = TextMuted, fontSize = 14.sp)
                         inner()
                     }
                 }
@@ -448,7 +509,7 @@ private fun ChatComposer(value: String, onValueChange: (String) -> Unit, enabled
             IconButton(
                 onClick = onSend,
                 enabled = enabled && value.isNotBlank(),
-                modifier = Modifier.size(42.dp).background(if (enabled && value.isNotBlank()) Neon else Color(0xFF26352A), CircleShape)
+                modifier = Modifier.size(42.dp).background(if (enabled && value.isNotBlank()) Neon else Color(0xFF1A2C47), CircleShape)
             ) {
                 Icon(Icons.Default.ArrowUpward, contentDescription = "Enviar", tint = if (enabled && value.isNotBlank()) Bg else TextMuted)
             }
@@ -615,5 +676,73 @@ private fun TerminalPlaceholder(modifier: Modifier, onBack: () -> Unit) {
         Text("Terminal", color = TextMain, fontSize = 22.sp, fontWeight = FontWeight.Bold)
         Text("O terminal ainda não está disponível. Ele será implementado como um ambiente isolado do aplicativo, sem depender do Termux.", color = TextMuted, fontSize = 14.sp, lineHeight = 21.sp)
         OutlinedButton(onClick = onBack) { Text("Voltar às Configurações", color = Neon) }
+    }
+}
+
+@Composable
+private fun SuggestionCard(
+    modifier: Modifier,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit
+) {
+    Column(
+        modifier.background(Panel, RoundedCornerShape(16.dp))
+            .border(1.dp, Border, RoundedCornerShape(16.dp))
+            .clickable { onClick() }
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Box(
+            Modifier.size(38.dp).background(Panel2, RoundedCornerShape(10.dp)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(icon, contentDescription = null, tint = Neon, modifier = Modifier.size(20.dp))
+        }
+        Text(title, color = TextMain, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+        Text(subtitle, color = TextMuted, fontSize = 12.sp, lineHeight = 17.sp)
+    }
+}
+
+@Composable
+private fun BottomNav(screen: String, onSelect: (String) -> Unit) {
+    val items = listOf(
+        Triple("chat", "Início", Icons.Default.Home),
+        Triple("tarefas", "Tarefas", Icons.Default.CheckCircleOutline),
+        Triple("projetos", "Projetos", Icons.Default.Folder),
+        Triple("perfil", "Perfil", Icons.Default.Person)
+    )
+    NavigationBar(containerColor = Panel) {
+        items.forEach { (route, label, icon) ->
+            NavigationBarItem(
+                selected = screen == route,
+                onClick = { onSelect(route) },
+                icon = { Icon(icon, contentDescription = label) },
+                label = { Text(label, fontSize = 11.sp) },
+                colors = NavigationBarItemDefaults.colors(
+                    selectedIconColor = Neon,
+                    selectedTextColor = Neon,
+                    unselectedIconColor = TextMuted,
+                    unselectedTextColor = TextMuted,
+                    indicatorColor = Panel2
+                )
+            )
+        }
+    }
+}
+
+@Composable
+private fun SoonScreen(modifier: Modifier, title: String, text: String) {
+    Column(
+        modifier.fillMaxSize().background(Bg).padding(24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        WarriorAvatar(72)
+        Spacer(Modifier.height(16.dp))
+        Text(title, color = TextMain, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(10.dp))
+        Text(text, color = TextMuted, fontSize = 14.sp, lineHeight = 21.sp)
     }
 }
