@@ -41,7 +41,7 @@ jobs:
         env:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
         run: |
-          gradle --no-daemon testDebugUnitTest || { echo "=== RELATORIO DE TESTES ==="; grep -rh -A3 "<failure" app/build/test-results/ 2>/dev/null | head -60; echo "=== FIM ==="; exit 1; }
+          gradle --no-daemon testDebugUnitTest 2>&1 | tee /tmp/test.log; test ${PIPESTATUS[0]} -eq 0 || { MSG=$(grep -E "FAILED|error:|e: |AssertionError|expected" /tmp/test.log | head -20 | tr '\n' '|'); echo "::error::TESTE FALHOU: $MSG"; grep -rh -o 'message="[^"]*"' app/build/test-results/ 2>/dev/null | head -5 | while read -r L; do echo "::error::$L"; done; exit 1; }
       - name: Compilar APK
         env:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
