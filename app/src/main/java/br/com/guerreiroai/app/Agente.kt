@@ -42,7 +42,7 @@ object Agente {
             .replace(Regex("(?s)<thought>.*?</thought>"), "")
             .replace(Regex("(?s)<thought>.*$"), "")
         // Aceita crases ou aspas e bloco sem fechamento.
-        return Regex("(?:```|" + chr(39)*3 + ")\\s*(terminal|navegar|lembrar)\\s*\\n([\\s\\S]*?)(?:```|" + chr(39)*3 + "|$)")
+        return Regex("(?:```|''')\\s*(terminal|navegar|lembrar)\\s*\\n([\\s\\S]*?)(?:```|'''|$)")
             .find(clean)
             ?.let { match ->
                 val type = match.groupValues[1]
