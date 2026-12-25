@@ -1320,7 +1320,7 @@ private fun MessageBubble(message: UiMessage) {
             // Ação do agente recolhida com nome e símbolo.
             val actionMatch = Regex("(?s)(?:```|''')\\s*(terminal|navegar|lembrar)\\s*\\n.*?(?:```|'''|$)")
                 .find(display)
-                ?: Regex("(?is)^\\s*(navegar)[ \t]*\r?\n?[ \t]*https://\\S+\s*$")
+                ?: Regex("(?is)^\\s*(navegar|terminal|lembrar)\\b.*$")
                     .find(display)
             if (actionMatch != null && message.role == "assistant") {
                 var showAction by remember(message.text) { mutableStateOf(false) }

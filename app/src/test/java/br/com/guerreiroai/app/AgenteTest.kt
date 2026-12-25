@@ -179,4 +179,15 @@ class ParseEstritoTest {
         assertFalse(text.contains("All Regions"))
         assertEquals(1, text.split("Resumo da noticia aqui.").size - 1)
     }
+
+    @Test
+    fun todasAcoesSemCerca() {
+        assertEquals("ls -la", Agente.parse("terminal\nls -la")?.value)
+        assertEquals("terminal", Agente.parse("terminal\nls -la")?.type)
+        assertEquals("O usuario gosta de cafe", Agente.parse("lembrar\nO usuario gosta de cafe")?.value)
+        assertEquals("lembrar", Agente.parse("lembrar\nO usuario gosta de cafe")?.type)
+        // Frase normal começando com a palavra não é ação.
+        assertNull(Agente.parse("terminal de onibus fica longe daqui"))
+        assertNull(Agente.parse("lembrar de comprar pao amanha"))
+    }
 }

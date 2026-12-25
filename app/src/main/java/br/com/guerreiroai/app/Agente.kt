@@ -64,6 +64,12 @@ object Agente {
                 val url = bare.groupValues[1].trimEnd('.', ',', ';', ':', '!', '?')
                 return Action("navegar", "https://" + url.substring(8))
             }
+        // Sem cerca também para terminal/lembrar: primeira linha é só o
+        // nome da ação e o resto é o valor, resposta inteira.
+        Regex("(?is)^(terminal|lembrar)[ \t]*\r?\n(.+)$").find(clean)?.let { bare ->
+            val value = bare.groupValues[2].trim()
+            if (value.isNotEmpty()) return Action(bare.groupValues[1].lowercase(), value)
+        }
         val opening = Regex("^(```|''')\\s*(terminal|navegar|lembrar)\\b[ \\t]*\\r?\\n?")
             .find(clean) ?: return null
         val type = opening.groupValues[2]
