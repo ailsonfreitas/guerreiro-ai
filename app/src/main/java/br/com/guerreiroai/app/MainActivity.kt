@@ -934,19 +934,17 @@ private fun ChatScreen(
                 }
                 if (busy) {
                     item {
-                        Column(
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
                             WarriorWorkingAnimation(
-                                modifier = Modifier.fillMaxWidth().height(270.dp)
+                                modifier = Modifier.size(36.dp).clip(CircleShape)
                             )
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Box(Modifier.size(7.dp).background(Neon, CircleShape))
-                                Spacer(Modifier.width(8.dp))
-                                Text("GUERREIRO está trabalhando...", color = Neon, fontSize = 12.sp)
-                            }
+                            Spacer(Modifier.width(8.dp))
+                            Box(Modifier.size(7.dp).background(Neon, CircleShape))
+                            Spacer(Modifier.width(6.dp))
+                            Text("GUERREIRO está trabalhando...", color = Neon, fontSize = 12.sp)
                         }
                     }
                 }
