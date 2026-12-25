@@ -14,7 +14,7 @@ object Providers {
     val all = listOf(
         Provider("openrouter", "OpenRouter", "https://openrouter.ai/api/v1", "openrouter/free", "https://openrouter.ai/keys"),
         Provider("groq", "Groq", "https://api.groq.com/openai/v1", "openai/gpt-oss-20b", "https://console.groq.com/keys"),
-        Provider("gemini", "Google Gemini", "https://generativelanguage.googleapis.com/v1beta/openai", "gemini-2.5-flash", "https://aistudio.google.com/apikey"),
+        Provider("gemini", "Google Gemini", "https://generativelanguage.googleapis.com/v1beta/openai", "gemini-2.0-flash", "https://aistudio.google.com/apikey"),
         Provider("nvidia", "NVIDIA NIM", "https://integrate.api.nvidia.com/v1", "google/gemma-3-12b-it", "https://build.nvidia.com"),
         Provider("sambanova", "SambaNova", "https://api.sambanova.ai/v1", "gpt-oss-120b", "https://cloud.sambanova.ai"),
         Provider("cohere", "Cohere", "https://api.cohere.ai/compatibility/v1", "command-a-03-2025", "https://dashboard.cohere.com/api-keys"),
@@ -29,6 +29,12 @@ object Providers {
     fun select(c: Context, id: String) = prefs(c).edit().putString("current", id).apply()
     fun model(c: Context) = prefs(c).getString("model_" + current(c).id, null) ?: current(c).model
     fun setModel(c: Context, model: String) = prefs(c).edit().putString("model_" + current(c).id, model.trim()).apply()
+    fun autoFree(c: Context) = prefs(c).getBoolean("auto_free", true)
+    fun setAutoFree(c: Context, value: Boolean) = prefs(c).edit().putBoolean("auto_free", value).apply()
+    /** Modelo que será usado: automático grátis ou o escolhido manualmente. */
+    fun effectiveModel(c: Context): String =
+        if (autoFree(c) && current(c).id == "openrouter") "openrouter/free" else model(c)
+    fun isFree(modelId: String) = modelId.contains("free", ignoreCase = true)
 
     fun key(c: Context): String? {
         val id = current(c).id

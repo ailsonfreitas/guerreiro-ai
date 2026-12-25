@@ -165,6 +165,8 @@ private fun GuerreiroApp() {
     var showNewAgent by remember { mutableStateOf(false) }
     var pendingImage by remember { mutableStateOf<Uri?>(null) }
     var pendingDeleteAgent by remember { mutableStateOf<Agent?>(null) }
+    var showModelPicker by remember { mutableStateOf(false) }
+    var modelLabel by remember { mutableStateOf(Providers.effectiveModel(context)) }
     val currentAgent = agents.firstOrNull { it.id == currentAgentId } ?: AgentStore.principal
     val messages = remember {
         mutableStateListOf<UiMessage>().apply {
@@ -250,7 +252,7 @@ private fun GuerreiroApp() {
         }
         busy = true
         val provider = Providers.current(context)
-        val model = if (provider.id != "openrouter") Providers.model(context) else if (autoModel) "openrouter/free" else manualModel.trim().ifBlank { "openrouter/free" }
+        val model = Providers.effectiveModel(context)
         val app = context.applicationContext
         val memory = MemoryVault.memoryText(context)
         val systemPrompt = currentAgent.instruction +
@@ -435,6 +437,61 @@ private fun GuerreiroApp() {
                 containerColor = Panel, titleContentColor = TextMain, textContentColor = TextMuted
             )
         }
+        if (showModelPicker) {
+            var models by remember { mutableStateOf(emptyList<String>()) }
+            var loading by remember { mutableStateOf(true) }
+            var pickerStatus by remember { mutableStateOf("") }
+            LaunchedEffect(Unit) {
+                try {
+                    models = Providers.models(context)
+                } catch (e: Exception) {
+                    pickerStatus = "Não consegui listar os modelos. Confira a chave do provedor."
+                }
+                loading = false
+            }
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = { showModelPicker = false },
+                title = { Text("Modelo — " + Providers.current(context).name) },
+                text = {
+                    Column(Modifier.heightIn(max = 420.dp)) {
+                        TextButton(onClick = {
+                            Providers.setAutoFree(context, true)
+                            modelLabel = Providers.effectiveModel(context)
+                            showModelPicker = false
+                        }, modifier = Modifier.fillMaxWidth()) {
+                            Text(
+                                (if (Providers.autoFree(context)) "● " else "○ ") + "Automático (só grátis)",
+                                color = Neon, fontWeight = FontWeight.Bold
+                            )
+                        }
+                        if (loading) Text("Buscando modelos...", color = TextMuted, fontSize = 13.sp)
+                        if (pickerStatus.isNotBlank()) Text(pickerStatus, color = TextMuted, fontSize = 13.sp)
+                        LazyColumn {
+                            val sorted = models.sortedByDescending { Providers.isFree(it) }
+                            items(sorted.take(60)) { id ->
+                                TextButton(onClick = {
+                                    Providers.setAutoFree(context, false)
+                                    Providers.setModel(context, id)
+                                    modelLabel = id
+                                    showModelPicker = false
+                                }, modifier = Modifier.fillMaxWidth()) {
+                                    Text(
+                                        (if (!Providers.autoFree(context) && id == modelLabel) "● " else "○ ") + id +
+                                            if (Providers.isFree(id)) "  (grátis)" else "",
+                                        color = if (Providers.isFree(id)) Neon else TextMain,
+                                        fontSize = 13.sp
+                                    )
+                                }
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { showModelPicker = false }) { Text("Fechar") }
+                },
+                containerColor = Panel, titleContentColor = TextMain, textContentColor = TextMuted
+            )
+        }
         ModalNavigationDrawer(
             drawerState = drawerState,
             drawerContent = {
@@ -569,7 +626,13 @@ private fun GuerreiroApp() {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Box(Modifier.size(6.dp).background(Neon, CircleShape))
                                     Spacer(Modifier.width(5.dp))
-                                    Text(if (apiKeyPresent) "Provedor: " + Providers.current(context).name else "Configure sua chave para conectar", color = TextMuted, fontSize = 10.sp)
+                                    Text(
+                                        if (apiKeyPresent) Providers.current(context).name + " • " +
+                                            (if (Providers.autoFree(context)) "Automático (grátis)" else modelLabel) + "  ▾"
+                                        else "Configure sua chave para conectar",
+                                        color = TextMuted, fontSize = 10.sp,
+                                        modifier = Modifier.clickable { showModelPicker = true }
+                                    )
                                 }
                             }
                         },
