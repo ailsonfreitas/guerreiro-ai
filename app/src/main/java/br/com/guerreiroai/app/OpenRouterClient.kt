@@ -13,7 +13,7 @@ object OpenRouterClient {
     private const val CHAT_URL = "https://openrouter.ai/api/v1/chat/completions"
     private const val SYSTEM_PROMPT = "Você é o GUERREIRO AI, um assistente pessoal inteligente, leal, adaptável e objetivo. Ajude a planejar e resolver tarefas com clareza. Não afirme que executou ações externas ou criou arquivos quando isso não aconteceu."
 
-    suspend fun sendMessage(apiKey: String, model: String, history: List<ChatTurn>, systemPrompt: String = SYSTEM_PROMPT): String =
+    suspend fun sendMessage(apiKey: String, model: String, history: List<ChatTurn>, systemPrompt: String = SYSTEM_PROMPT, baseUrl: String = "https://openrouter.ai/api/v1"): String =
         withContext(Dispatchers.IO) {
             val messages = JSONArray().apply {
                 put(JSONObject().put("role", "system").put("content", systemPrompt))
@@ -35,7 +35,7 @@ object OpenRouterClient {
                 .put("model", model)
                 .put("messages", messages)
                 .put("temperature", 0.7)
-            request(apiKey, body)
+            request(apiKey, body, "$baseUrl/chat/completions")
         }
 
     suspend fun testConnection(apiKey: String): String = withContext(Dispatchers.IO) {
@@ -48,8 +48,8 @@ object OpenRouterClient {
         request(apiKey, body)
     }
 
-    private fun request(apiKey: String, body: JSONObject): String {
-        val connection = (URL(CHAT_URL).openConnection() as HttpURLConnection).apply {
+    private fun request(apiKey: String, body: JSONObject, url: String = CHAT_URL): String {
+        val connection = (URL(url).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             connectTimeout = 20_000
             readTimeout = 60_000
@@ -72,10 +72,10 @@ object OpenRouterClient {
                 }.getOrNull().orEmpty()
                 throw IllegalStateException(
                     when (code) {
-                        401 -> "Chave OpenRouter inválida ou sem autorização. Confira a chave nas Configurações."
+                        401 -> "Chave do provedor inválida ou sem autorização. Confira a chave nas Configurações."
                         402 -> "O provedor recusou a solicitação por saldo ou limite da conta."
                         429 -> "Limite de solicitações atingido. Tente novamente mais tarde."
-                        else -> "OpenRouter retornou erro HTTP $code${if (detail.isNotBlank()) ": $detail" else "."}"
+                        else -> "O provedor retornou erro HTTP $code${if (detail.isNotBlank()) ": $detail" else "."}"
                     }
                 )
             }

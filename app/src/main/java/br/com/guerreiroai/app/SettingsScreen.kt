@@ -72,8 +72,9 @@ internal fun SettingsScreen(
             Text("Configurações", color = TextMain, fontSize = 23.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 10.dp))
             Text("Toque em um item para abrir", color = TextMuted, fontSize = 13.sp)
         }
+        item { ProvidersCard { onKeyStateChanged(true) } }
         item {
-            SettingsCard(title = if (saved) "🔑 Conexão ✓" else "🔑 Conectar (comece aqui)", subtitle = "Sua chave é guardada neste aparelho usando o Android Keystore.") {
+            SettingsCard(title = if (saved) "🔑 OpenRouter ✓" else "🔑 OpenRouter", subtitle = "Sua chave é guardada neste aparelho usando o Android Keystore.") {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.size(7.dp).background(if (saved) Neon else TextMuted, CircleShape))
                     Spacer(Modifier.width(8.dp))
@@ -186,7 +187,7 @@ internal fun SettingsScreen(
 }
 
 @Composable
-private fun SettingsCard(title: String, subtitle: String, content: @Composable () -> Unit) {
+internal fun SettingsCard(title: String, subtitle: String, content: @Composable () -> Unit) {
     var open by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     Column(
         Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(16.dp)).border(1.dp, Border, RoundedCornerShape(16.dp)).padding(15.dp),
@@ -357,5 +358,44 @@ private fun TerminalCard() {
             modifier = Modifier.fillMaxWidth(),
             colors = ButtonDefaults.buttonColors(containerColor = Neon, contentColor = Color.White)
         ) { Text(if (testing) "Testando..." else "Testar terminal", fontWeight = FontWeight.Bold) }
+    }
+}
+
+@Composable
+private fun ProvidersCard(onChanged: () -> Unit) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = rememberCoroutineScope()
+    var current by remember { mutableStateOf(Providers.current(context)) }
+    var key by remember { mutableStateOf("") }
+    var model by remember { mutableStateOf(Providers.model(context)) }
+    var list by remember { mutableStateOf(emptyList<String>()) }
+    var status by remember { mutableStateOf("") }
+    SettingsCard("🌍 Provedores grátis: " + current.name, "Escolha um, crie a chave no site dele e cole aqui. Limites gratuitos podem mudar.") {
+        Providers.all.forEach { p ->
+            TextButton({
+                Providers.select(context, p.id); current = p; model = Providers.model(context)
+                key = ""; list = emptyList(); status = ""; onChanged()
+            }, Modifier.fillMaxWidth()) { Text((if (p == current) "● " else "○ ") + p.name, color = if (p == current) Neon else TextMain) }
+        }
+        TextButton({
+            runCatching { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(current.site))) }
+        }) { Text("Criar chave no site ↗", color = Neon) }
+        androidx.compose.material3.OutlinedTextField(key, { key = it }, Modifier.fillMaxWidth(), singleLine = true,
+            label = { Text("Chave de " + current.name) }, visualTransformation = PasswordVisualTransformation(),
+            textStyle = TextStyle(color = TextMain))
+        Button({ Providers.saveKey(context, key); key = ""; status = "Chave salva."; onChanged() },
+            enabled = key.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text("Salvar chave") }
+        if (current.id != "openrouter") {
+            Text("Modelo: $model", color = TextMain)
+            TextButton({
+                status = "Buscando modelos..."
+                scope.launch {
+                    status = runCatching { list = Providers.models(context); "Toque em um modelo." }
+                        .getOrDefault("Não consegui listar. Confira a chave.")
+                }
+            }) { Text("Ver modelos", color = Neon) }
+            list.take(40).forEach { id -> TextButton({ Providers.setModel(context, id); model = id; list = emptyList() }) { Text(id, color = TextMuted) } }
+        }
+        if (status.isNotBlank()) Text(status, color = TextMuted)
     }
 }

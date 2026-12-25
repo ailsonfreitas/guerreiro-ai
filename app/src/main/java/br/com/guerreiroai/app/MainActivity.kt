@@ -148,7 +148,7 @@ private fun GuerreiroApp() {
     var busy by Agente.busy
     var showBrowser by remember { mutableStateOf(false) }
     var info by remember { mutableStateOf("") }
-    var apiKeyPresent by remember { mutableStateOf(SecureKeyStore.exists(context)) }
+    var apiKeyPresent by remember { mutableStateOf(Providers.key(context) != null) }
     var autoModel by rememberSaveable { mutableStateOf(true) }
     var manualModel by rememberSaveable { mutableStateOf("openrouter/free") }
     val sessions = remember { mutableStateListOf<Session>().apply { addAll(SessionStore.load(context)) } }
@@ -242,14 +242,15 @@ private fun GuerreiroApp() {
         input = ""
         messages.add(UiMessage("user", text, image))
         persist()
-        val key = SecureKeyStore.read(context)
+        val key = Providers.key(context)
         if (key.isNullOrBlank()) {
-            messages.add(UiMessage("assistant", "Antes de conversar, abra Configurações e salve sua chave OpenRouter."))
+            messages.add(UiMessage("assistant", "Antes de conversar, abra Configurações e salve a chave do provedor escolhido."))
             persist()
             return
         }
         busy = true
-        val model = if (autoModel) "openrouter/free" else manualModel.trim().ifBlank { "openrouter/free" }
+        val provider = Providers.current(context)
+        val model = if (provider.id != "openrouter") Providers.model(context) else if (autoModel) "openrouter/free" else manualModel.trim().ifBlank { "openrouter/free" }
         val app = context.applicationContext
         val memory = MemoryVault.memoryText(context)
         val systemPrompt = currentAgent.instruction +
@@ -274,11 +275,11 @@ private fun GuerreiroApp() {
                         else ChatTurn(msg.role, msg.text, dataUrl)
                     }
                     val reply = try {
-                        OpenRouterClient.sendMessage(key, model, history, systemPrompt)
+                        OpenRouterClient.sendMessage(key, model, history, systemPrompt, provider.url)
                     } catch (e: kotlinx.coroutines.CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        if (model == "openrouter/free") throw e
+                        if (provider.id != "openrouter" || model == "openrouter/free") throw e
                         info = "O modelo escolhido falhou. Tentando o roteador gratuito..."
                         OpenRouterClient.sendMessage(key, "openrouter/free", history, systemPrompt)
                     }
@@ -443,7 +444,12 @@ private fun GuerreiroApp() {
                         .padding(horizontal = 18.dp, vertical = 14.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text("Guerreiro", color = TextMain, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Guerreiro", color = TextMain, fontSize = 26.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                        IconButton({ screen = "perfil"; scope.launch { drawerState.close() } }, Modifier.size(48.dp).background(Panel2, CircleShape)) {
+                            Icon(Icons.Default.Person, "Perfil", tint = Neon)
+                        }
+                    }
                     Spacer(Modifier.height(6.dp))
                     Text("AGENTES", color = TextMuted, fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp)
                     agents.forEach { agent ->
@@ -515,7 +521,7 @@ private fun GuerreiroApp() {
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         IconButton(
-                            onClick = { screen = "perfil"; scope.launch { drawerState.close() } },
+                            onClick = { screen = "settings"; scope.launch { drawerState.close() } },
                             modifier = Modifier.size(46.dp).background(Panel2, CircleShape)
                         ) {
                             Icon(Icons.Default.Settings, contentDescription = "Configurações", tint = TextMain)
@@ -563,7 +569,7 @@ private fun GuerreiroApp() {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Box(Modifier.size(6.dp).background(Neon, CircleShape))
                                     Spacer(Modifier.width(5.dp))
-                                    Text(if (apiKeyPresent) "OpenRouter configurável" else "Configure sua chave para conectar", color = TextMuted, fontSize = 10.sp)
+                                    Text(if (apiKeyPresent) "Provedor: " + Providers.current(context).name else "Configure sua chave para conectar", color = TextMuted, fontSize = 10.sp)
                                 }
                             }
                         },
@@ -602,7 +608,7 @@ private fun GuerreiroApp() {
                     "perfil" -> ProfileScreen(Modifier.padding(padding), sessions.size, agents.size) { screen = "settings" }
                     "settings" -> SettingsScreen(
                         modifier = Modifier.padding(padding),
-                        onKeyStateChanged = { apiKeyPresent = it },
+                        onKeyStateChanged = { apiKeyPresent = Providers.key(context) != null },
                         autoModel = autoModel,
                         onAutoModelChange = { autoModel = it },
                         manualModel = manualModel,
@@ -958,8 +964,7 @@ private fun BottomNav(screen: String, onSelect: (String) -> Unit) {
     val items = listOf(
         Triple("chat", "Início", Icons.Default.Home),
         Triple("tarefas", "Tarefas", Icons.Default.CheckCircleOutline),
-        Triple("projetos", "Projetos", Icons.Default.Folder),
-        Triple("perfil", "Perfil", Icons.Default.Person)
+        Triple("projetos", "Projetos", Icons.Default.Folder)
     )
     NavigationBar(containerColor = Panel) {
         items.forEach { (route, label, icon) ->
