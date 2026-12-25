@@ -12,8 +12,8 @@ android {
         applicationId = "br.com.guerreiroai.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 6
-        versionName = "0.4.0"
+        versionCode = 7
+        versionName = "0.5.0"
     }
 
     buildFeatures {
@@ -57,6 +57,7 @@ dependencies {
     // Renderiza o GIF animado do Guerreiro enquanto uma tarefa está em execução.
     implementation("io.coil-kt:coil-compose:2.7.0")
     implementation("io.coil-kt:coil-gif:2.7.0")
+    implementation("androidx.documentfile:documentfile:1.0.1")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
     testImplementation("junit:junit:4.13.2")

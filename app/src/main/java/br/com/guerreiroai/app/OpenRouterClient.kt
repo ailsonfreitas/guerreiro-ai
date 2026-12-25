@@ -7,7 +7,7 @@ import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 
- data class ChatTurn(val role: String, val content: String)
+ data class ChatTurn(val role: String, val content: String, val imageDataUrl: String? = null)
 
 object OpenRouterClient {
     private const val CHAT_URL = "https://openrouter.ai/api/v1/chat/completions"
@@ -18,7 +18,17 @@ object OpenRouterClient {
             val messages = JSONArray().apply {
                 put(JSONObject().put("role", "system").put("content", systemPrompt))
                 history.forEach { turn ->
-                    put(JSONObject().put("role", turn.role).put("content", turn.content))
+                    if (turn.imageDataUrl == null) {
+                        put(JSONObject().put("role", turn.role).put("content", turn.content))
+                    } else {
+                        val parts = JSONArray()
+                            .put(JSONObject().put("type", "text").put("text", turn.content))
+                            .put(
+                                JSONObject().put("type", "image_url")
+                                    .put("image_url", JSONObject().put("url", turn.imageDataUrl))
+                            )
+                        put(JSONObject().put("role", turn.role).put("content", parts))
+                    }
                 }
             }
             val body = JSONObject()

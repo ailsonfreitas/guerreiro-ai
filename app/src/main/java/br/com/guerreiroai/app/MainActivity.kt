@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -57,6 +58,13 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.Description
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import android.net.Uri
+import android.speech.RecognizerIntent
+import android.util.Base64
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -122,7 +130,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private data class UiMessage(val role: String, val text: String)
+private data class UiMessage(val role: String, val text: String, val imageUri: Uri? = null)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -149,6 +157,9 @@ private fun GuerreiroApp() {
     val agents = remember { mutableStateListOf<Agent>().apply { addAll(AgentStore.load(context)) } }
     var currentAgentId by rememberSaveable { mutableStateOf(AgentStore.currentId(context)) }
     var showNewAgent by remember { mutableStateOf(false) }
+    var pendingImage by remember { mutableStateOf<Uri?>(null) }
+    var pendingCommand by remember { mutableStateOf<String?>(null) }
+    var pendingDeleteAgent by remember { mutableStateOf<Agent?>(null) }
     val currentAgent = agents.firstOrNull { it.id == currentAgentId } ?: AgentStore.principal
     val messages = remember {
         mutableStateListOf<UiMessage>().apply {
@@ -173,6 +184,9 @@ private fun GuerreiroApp() {
             sessions.sortByDescending { it.updatedAt }
         }
         SessionStore.save(context, sessions)
+        sessions.firstOrNull { it.id == currentId }?.let {
+            MemoryVault.saveSession(context, currentAgent.name, it)
+        }
     }
 
     fun newSession() {
@@ -233,14 +247,21 @@ private fun GuerreiroApp() {
         scope.launch {
             try {
                 val reply = try {
-                    OpenRouterClient.sendMessage(key, model, history, currentAgent.instruction)
+                    OpenRouterClient.sendMessage(key, model, history, systemPrompt)
                 } catch (firstError: Exception) {
                     if (!autoModel && model != "openrouter/free") {
                         info = "O modelo escolhido falhou. Tentando o roteador gratuito..."
-                        OpenRouterClient.sendMessage(key, "openrouter/free", history, currentAgent.instruction)
+                        OpenRouterClient.sendMessage(key, "openrouter/free", history, systemPrompt)
                     } else throw firstError
                 }
-                messages.add(UiMessage("assistant", reply))
+                val command = Regex("```terminal\\s*\\n([\\s\\S]*?)```").find(reply)
+                    ?.groupValues?.get(1)?.trim()
+                if (command.isNullOrBlank()) {
+                    messages.add(UiMessage("assistant", reply))
+                } else {
+                    messages.add(UiMessage("assistant", "Quero executar este comando no Termux:\n\n$command"))
+                    pendingCommand = command
+                }
                 persist()
             } catch (e: Exception) {
                 messages.add(UiMessage("assistant", "Não consegui concluir a solicitação: ${e.message ?: "erro de conexão"}"))
@@ -333,6 +354,60 @@ private fun GuerreiroApp() {
                 textContentColor = TextMuted
             )
         }
+        pendingCommand?.let { command ->
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = { pendingCommand = null },
+                title = { Text("Executar no Termux?") },
+                text = { Text(command, fontSize = 13.sp) },
+                confirmButton = {
+                    TextButton(onClick = {
+                        pendingCommand = null
+                        if (!TermuxRunner.isInstalled(context)) {
+                            messages.add(UiMessage("assistant",
+                                "O Termux não está instalado. Instale pela F-Droid e libere em Configurações > Terminal."))
+                            persist()
+                        } else {
+                            busy = true
+                            scope.launch {
+                                val output = TermuxRunner.run(context, command)
+                                messages.add(UiMessage("assistant", "Saída do terminal:\n\n$output"))
+                                persist()
+                                busy = false
+                                sendText("Saída do comando executado:\n$output\n\nContinue a tarefa com base nisso.")
+                            }
+                        }
+                    }) { Text("Executar", color = Neon, fontWeight = FontWeight.Bold) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { pendingCommand = null }) { Text("Cancelar") }
+                },
+                containerColor = Panel, titleContentColor = TextMain, textContentColor = TextMuted
+            )
+        }
+        pendingDeleteAgent?.let { agent ->
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = { pendingDeleteAgent = null },
+                title = { Text("Excluir agente?") },
+                text = { Text("\"${agent.name}\" e as sessões dele serão apagados deste aparelho.") },
+                confirmButton = {
+                    TextButton(onClick = {
+                        pendingDeleteAgent = null
+                        if (busy) { info = "Aguarde a resposta terminar para excluir o agente." }
+                        else {
+                            agents.remove(agent)
+                            AgentStore.save(context, agents)
+                            sessions.removeAll { it.agentId == agent.id }
+                            SessionStore.save(context, sessions)
+                            if (currentAgentId == agent.id) selectAgent(AgentStore.principal)
+                        }
+                    }) { Text("Excluir", color = Color(0xFFFF6B6B), fontWeight = FontWeight.Bold) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { pendingDeleteAgent = null }) { Text("Cancelar") }
+                },
+                containerColor = Panel, titleContentColor = TextMain, textContentColor = TextMuted
+            )
+        }
         ModalNavigationDrawer(
             drawerState = drawerState,
             drawerContent = {
@@ -355,7 +430,12 @@ private fun GuerreiroApp() {
                         ) {
                             WarriorAvatar(30)
                             Spacer(Modifier.width(12.dp))
-                            Text(agent.name, color = TextMain, fontSize = 16.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+                            Text(agent.name, color = TextMain, fontSize = 16.sp, fontWeight = FontWeight.Medium, maxLines = 1, modifier = Modifier.weight(1f))
+                            if (agent.id != 0L) {
+                                IconButton(onClick = { pendingDeleteAgent = agent }, modifier = Modifier.size(32.dp)) {
+                                    Icon(Icons.Default.DeleteOutline, contentDescription = "Excluir agente", tint = TextMuted, modifier = Modifier.size(18.dp))
+                                }
+                            }
                         }
                     }
                     Row(
@@ -481,6 +561,9 @@ private fun GuerreiroApp() {
                                 value = input,
                                 onValueChange = { input = it },
                                 enabled = !busy,
+                                pendingImage = pendingImage,
+                                onImagePicked = { pendingImage = it },
+                                onRemoveImage = { pendingImage = null },
                                 onSend = { sendText(input) }
                             )
                         }
@@ -685,29 +768,107 @@ private fun MessageBubble(message: UiMessage) {
         ) {
             Text(if (user) "Você" else "GUERREIRO", color = if (user) Neon else TextMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(5.dp))
+            message.imageUri?.let { uri ->
+                coil.compose.AsyncImage(
+                    model = uri,
+                    contentDescription = "Imagem enviada",
+                    modifier = Modifier.widthIn(max = 240.dp).heightIn(max = 240.dp)
+                        .clip(RoundedCornerShape(10.dp)),
+                    contentScale = androidx.compose.ui.layout.ContentScale.Crop
+                )
+                Spacer(Modifier.height(6.dp))
+            }
             Text(message.text, color = TextMain, fontSize = 14.sp, lineHeight = 21.sp)
         }
     }
 }
 
 @Composable
-private fun ChatComposer(value: String, onValueChange: (String) -> Unit, enabled: Boolean, onSend: () -> Unit) {
+private fun ChatComposer(
+    value: String,
+    onValueChange: (String) -> Unit,
+    enabled: Boolean,
+    pendingImage: Uri?,
+    onImagePicked: (Uri) -> Unit,
+    onRemoveImage: () -> Unit,
+    onSend: () -> Unit
+) {
+    var showAttachMenu by remember { mutableStateOf(false) }
+    val photoPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.GetContent()
+    ) { uri -> if (uri != null) onImagePicked(uri) }
+    val filePicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.GetContent()
+    ) { uri -> if (uri != null) onImagePicked(uri) }
+    val voiceLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val spoken = result.data
+            ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
+        if (!spoken.isNullOrBlank()) {
+            onValueChange(if (value.isBlank()) spoken else "$value $spoken")
+        }
+    }
     Column(
         Modifier.fillMaxWidth().background(Bg)
             .padding(horizontal = 12.dp, vertical = 10.dp)
-
     ) {
+        if (pendingImage != null) {
+            Row(
+                Modifier.padding(start = 8.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                coil.compose.AsyncImage(
+                    model = pendingImage,
+                    contentDescription = "Imagem anexada",
+                    modifier = Modifier.size(56.dp).clip(RoundedCornerShape(10.dp)),
+                    contentScale = androidx.compose.ui.layout.ContentScale.Crop
+                )
+                Spacer(Modifier.width(8.dp))
+                Text("Imagem pronta pra enviar", color = TextMuted, fontSize = 12.sp)
+                IconButton(onClick = onRemoveImage, modifier = Modifier.size(32.dp)) {
+                    Icon(Icons.Default.Close, contentDescription = "Remover imagem", tint = TextMuted, modifier = Modifier.size(18.dp))
+                }
+            }
+        }
+        if (showAttachMenu) {
+            Row(
+                Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                AttachOption(Icons.Default.PhotoLibrary, "Foto") {
+                    showAttachMenu = false; photoPicker.launch("image/*")
+                }
+                AttachOption(Icons.Default.Description, "Arquivo") {
+                    showAttachMenu = false; filePicker.launch("*/*")
+                }
+            }
+        }
         Row(
             Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(22.dp))
-                .border(1.dp, Border, RoundedCornerShape(22.dp)).padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+                .border(1.dp, Border, RoundedCornerShape(22.dp)).padding(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(Icons.Default.Add, contentDescription = null, tint = TextMuted, modifier = Modifier.size(22.dp))
-            Spacer(Modifier.width(6.dp))
-            Icon(Icons.Default.AttachFile, contentDescription = null, tint = TextMuted, modifier = Modifier.size(20.dp))
-            Spacer(Modifier.width(6.dp))
-            Icon(Icons.Default.Mic, contentDescription = null, tint = TextMuted, modifier = Modifier.size(20.dp))
-            Spacer(Modifier.width(8.dp))
+            IconButton(onClick = { showAttachMenu = !showAttachMenu }, enabled = enabled, modifier = Modifier.size(36.dp)) {
+                Icon(Icons.Default.Add, contentDescription = "Anexar", tint = TextMuted, modifier = Modifier.size(22.dp))
+            }
+            IconButton(onClick = { photoPicker.launch("image/*") }, enabled = enabled, modifier = Modifier.size(36.dp)) {
+                Icon(Icons.Default.AttachFile, contentDescription = "Enviar foto", tint = TextMuted, modifier = Modifier.size(20.dp))
+            }
+            IconButton(
+                onClick = {
+                    val intent = android.content.Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                        putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                        putExtra(RecognizerIntent.EXTRA_LANGUAGE, "pt-BR")
+                        putExtra(RecognizerIntent.EXTRA_PROMPT, "Fale sua tarefa")
+                    }
+                    try { voiceLauncher.launch(intent) } catch (e: Exception) { }
+                },
+                enabled = enabled,
+                modifier = Modifier.size(36.dp)
+            ) {
+                Icon(Icons.Default.Mic, contentDescription = "Falar", tint = TextMuted, modifier = Modifier.size(20.dp))
+            }
             BasicTextField(
                 value = value,
                 onValueChange = onValueChange,
@@ -722,15 +883,34 @@ private fun ChatComposer(value: String, onValueChange: (String) -> Unit, enabled
                     }
                 }
             )
+            val canSend = enabled && (value.isNotBlank() || pendingImage != null)
             IconButton(
                 onClick = onSend,
-                enabled = enabled && value.isNotBlank(),
-                modifier = Modifier.size(42.dp).background(if (enabled && value.isNotBlank()) Neon else Color(0xFF1A2C47), CircleShape)
+                enabled = canSend,
+                modifier = Modifier.size(42.dp).background(if (canSend) Neon else Color(0xFF1A2C47), CircleShape)
             ) {
-                Icon(Icons.Default.ArrowUpward, contentDescription = "Enviar", tint = if (enabled && value.isNotBlank()) Bg else TextMuted)
+                Icon(Icons.Default.ArrowUpward, contentDescription = "Enviar", tint = if (canSend) Bg else TextMuted)
             }
         }
         Text("As respostas dependem do modelo conectado.", color = TextMuted, fontSize = 10.sp, modifier = Modifier.padding(start = 8.dp, top = 6.dp))
+    }
+}
+
+@Composable
+private fun AttachOption(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    onClick: () -> Unit
+) {
+    Row(
+        Modifier.background(Panel, RoundedCornerShape(14.dp))
+            .border(1.dp, Border, RoundedCornerShape(14.dp))
+            .clickable { onClick() }.padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(icon, contentDescription = null, tint = Neon, modifier = Modifier.size(20.dp))
+        Spacer(Modifier.width(8.dp))
+        Text(label, color = TextMain, fontSize = 14.sp, fontWeight = FontWeight.Medium)
     }
 }
 

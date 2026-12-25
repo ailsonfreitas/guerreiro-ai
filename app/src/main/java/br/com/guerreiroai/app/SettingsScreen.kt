@@ -1,5 +1,7 @@
 package br.com.guerreiroai.app
 
+import android.content.Context
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -175,11 +177,17 @@ internal fun SettingsScreen(
             UpdateCard()
         }
         item {
+            MemoryCard()
+        }
+        item {
+            TerminalCard()
+        }
+        item {
             SettingsCard(title = "Agente e ferramentas", subtitle = "A base atual está começando pelo chat online. Ferramentas de pesquisa, arquivos, execução e agentes especializados serão adicionadas em etapas.") {
                 Text("Terminal", color = TextMain, fontWeight = FontWeight.SemiBold)
                 Text("O terminal ficará escondido aqui e só será liberado quando o ambiente isolado estiver pronto.", color = TextMuted, fontSize = 12.sp, lineHeight = 18.sp)
                 OutlinedButton(onClick = onOpenTerminal, enabled = false, modifier = Modifier.fillMaxWidth(), border = androidx.compose.foundation.BorderStroke(1.dp, Border)) {
-                    Text("Terminal — em desenvolvimento", color = TextMuted)
+                    Text("Terminal Termux — ver cartão acima", color = TextMuted)
                 }
             }
         }
@@ -272,5 +280,89 @@ private fun UpdateCard() {
                 colors = ButtonDefaults.buttonColors(containerColor = Neon, contentColor = Color.White)
             ) { Text("Baixar e instalar", fontWeight = FontWeight.Bold) }
         }
+    }
+}
+
+@Composable
+private fun MemoryCard() {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var ready by remember { mutableStateOf(MemoryVault.isReady(context)) }
+    var status by remember { mutableStateOf("") }
+    val picker = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null) {
+            ready = MemoryVault.setup(context, uri)
+            status = if (ready)
+                "Memória criada. Abra a pasta \"Guerreiro AI - Memoria\" no Obsidian para ver o cérebro."
+            else "Não consegui criar a memória nessa pasta. Tente outra."
+        }
+    }
+    SettingsCard(
+        title = "Memória permanente (Obsidian)",
+        subtitle = if (ready)
+            "Ativa. As conversas são salvas em Markdown na pasta escolhida e a nota Memoria.md entra em todas as respostas."
+        else
+            "Escolha a pasta Documentos: o app cria \"Guerreiro AI - Memoria\" com notas Markdown que o Obsidian abre como cérebro."
+    ) {
+        if (status.isNotBlank()) Text(status, color = TextMuted, fontSize = 12.sp, lineHeight = 18.sp)
+        Button(
+            onClick = { picker.launch(null) },
+            modifier = Modifier.fillMaxWidth(),
+            colors = ButtonDefaults.buttonColors(containerColor = Neon, contentColor = Color.White)
+        ) { Text(if (ready) "Trocar pasta da memória" else "Criar memória nos Documentos", fontWeight = FontWeight.Bold) }
+    }
+}
+
+@Composable
+private fun TerminalCard() {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = rememberCoroutineScope()
+    var status by remember { mutableStateOf("") }
+    var testing by remember { mutableStateOf(false) }
+    val installed = remember { TermuxRunner.isInstalled(context) }
+    SettingsCard(
+        title = "Terminal (Termux)",
+        subtitle = if (installed)
+            "Termux encontrado. Se ainda não liberou, toque em configurar, cole o comando no Termux e aperte Enter uma única vez."
+        else
+            "Instale o Termux pela F-Droid (a versão da Play Store está abandonada). Depois volte aqui para configurar."
+    ) {
+        if (status.isNotBlank()) Text(status, color = TextMuted, fontSize = 12.sp, lineHeight = 18.sp)
+        OutlinedButton(
+            onClick = {
+                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE)
+                    as android.content.ClipboardManager
+                clipboard.setPrimaryClip(
+                    android.content.ClipData.newPlainText("termux", TermuxRunner.SETUP_COMMAND)
+                )
+                val launch = context.packageManager.getLaunchIntentForPackage(TermuxRunner.PACKAGE)
+                if (launch != null) {
+                    context.startActivity(launch)
+                    status = "Comando copiado. Cole no Termux, aperte Enter, feche e abra o Termux de novo."
+                } else {
+                    status = "Termux não encontrado. Instale pela F-Droid primeiro."
+                }
+            },
+            modifier = Modifier.fillMaxWidth(),
+            border = androidx.compose.foundation.BorderStroke(1.dp, Border)
+        ) { Text("Configurar terminal (copia o comando)", color = Neon) }
+        Button(
+            onClick = {
+                testing = true; status = "Testando o terminal..."
+                scope.launch {
+                    status = try {
+                        val out = TermuxRunner.run(context, "echo Guerreiro conectado ao Termux")
+                        "Resposta do Termux: $out"
+                    } catch (e: Exception) {
+                        e.message ?: "Falha no teste do terminal."
+                    }
+                    testing = false
+                }
+            },
+            enabled = !testing,
+            modifier = Modifier.fillMaxWidth(),
+            colors = ButtonDefaults.buttonColors(containerColor = Neon, contentColor = Color.White)
+        ) { Text(if (testing) "Testando..." else "Testar terminal", fontWeight = FontWeight.Bold) }
     }
 }
