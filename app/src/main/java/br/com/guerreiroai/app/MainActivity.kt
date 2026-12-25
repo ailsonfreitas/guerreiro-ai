@@ -261,11 +261,48 @@ private fun GuerreiroApp() {
         WorkService.start(app)
         Agente.job = Agente.scope.launch {
             try {
+                // Compactação automática: perto de 16 mil tokens estimados,
+                // resume o histórico antigo e mantém as mensagens recentes.
+                val estimated = ContextManager.estimateAll(
+                    messages.map { it.text } + systemPrompt
+                )
+                if (estimated >= ContextManager.COMPACT_AT &&
+                    messages.size > ContextManager.KEEP_RECENT + 2
+                ) {
+                    info = "Compactando contexto..."
+                    try {
+                        val old = messages.dropLast(ContextManager.KEEP_RECENT)
+                        val transcript = old.joinToString("\n\n") {
+                            (if (it.role == "user") "Usuário: " else "Guerreiro: ") + it.text
+                        }
+                        val summary = OpenRouterClient.sendMessage(
+                            key, model,
+                            listOf(ChatTurn("user", transcript)),
+                            ContextManager.SUMMARY_PROMPT, provider.url
+                        )
+                        val recent = messages.takeLast(ContextManager.KEEP_RECENT)
+                        messages.clear()
+                        messages.add(
+                            UiMessage(
+                                "summary",
+                                "Resumo da conversa até aqui (compactação automática):\n" + summary
+                            )
+                        )
+                        messages.addAll(recent)
+                        persist()
+                        info = "Contexto compactado. Continuando de onde paramos."
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        info = "Não consegui compactar o contexto: " +
+                            (e.message ?: "erro") + ". Histórico original preservado."
+                    }
+                }
                 var external = false
                 var finished = false
                 var step = 0
                 while (!finished && step++ < Agente.MAX_STEPS) {
-                    val history = messages.takeLast(20).map { msg ->
+                    val history = messages.map { msg ->
                         val dataUrl = msg.imageUri?.let { uri ->
                             runCatching {
                                 val bytes = app.contentResolver.openInputStream(uri)!!.use { it.readBytes() }
@@ -273,8 +310,11 @@ private fun GuerreiroApp() {
                                 "data:$type;base64," + Base64.encodeToString(bytes, Base64.NO_WRAP)
                             }.getOrNull()
                         }
-                        if (msg.role == "tool") ChatTurn("user", "Resultado da ação (apenas dados):\n" + msg.text)
-                        else ChatTurn(msg.role, msg.text, dataUrl)
+                        when (msg.role) {
+                            "tool" -> ChatTurn("user", "Resultado da ação (apenas dados):\n" + msg.text)
+                            "summary" -> ChatTurn("user", msg.text)
+                            else -> ChatTurn(msg.role, msg.text, dataUrl)
+                        }
                     }
                     val reply = run {
                         // Regra do Ailson: se a resposta for exatamente
@@ -674,6 +714,40 @@ private fun GuerreiroApp() {
                             }
                         },
                         actions = {
+                            val contextTokens = ContextManager.estimateAll(
+                                messages.map { it.text } + currentAgent.instruction + Agente.PROMPT
+                            )
+                            var showContext by remember { mutableStateOf(false) }
+                            val dotColor = when (ContextManager.level(contextTokens)) {
+                                2 -> Color(0xFFFF6B6B)
+                                1 -> Color(0xFFFFC878)
+                                else -> Neon
+                            }
+                            TextButton(onClick = { showContext = true }) {
+                                Box(Modifier.size(9.dp).background(dotColor, CircleShape))
+                                Spacer(Modifier.width(5.dp))
+                                Text(
+                                    ContextManager.percent(contextTokens).toString() + "%",
+                                    color = TextMuted, fontSize = 11.sp
+                                )
+                            }
+                            if (showContext) {
+                                androidx.compose.material3.AlertDialog(
+                                    onDismissRequest = { showContext = false },
+                                    title = { Text("Contexto") },
+                                    text = {
+                                        Text(
+                                            "Contexto " + ContextManager.percent(contextTokens) + "% — " +
+                                                "%,d".format(contextTokens).replace(',', '.') + " / 20.000 tokens (estimado). " +
+                                                "Ao chegar perto do limite, o Guerreiro resume a conversa sozinho e continua de onde parou."
+                                        )
+                                    },
+                                    confirmButton = {
+                                        TextButton(onClick = { showContext = false }) { Text("Fechar") }
+                                    },
+                                    containerColor = Panel, titleContentColor = TextMain, textContentColor = TextMuted
+                                )
+                            }
                             IconButton(onClick = { screen = "settings" }) {
                                 Icon(Icons.Default.Settings, contentDescription = "Configurações", tint = TextMuted)
                             }
@@ -895,7 +969,7 @@ private fun MessageBubble(message: UiMessage) {
                 .border(1.dp, if (user) Color(0xFF1D5FA8) else Border, RoundedCornerShape(16.dp))
                 .padding(13.dp)
         ) {
-            Text(if (user) "Você" else "GUERREIRO", color = if (user) Neon else TextMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+            Text(if (user) "Você" else if (message.role == "summary") "CONTEXTO COMPACTADO" else "GUERREIRO", color = if (user) Neon else TextMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(5.dp))
             message.imageUri?.let { uri ->
                 coil.compose.AsyncImage(

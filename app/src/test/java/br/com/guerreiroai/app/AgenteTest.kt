@@ -43,3 +43,15 @@ class AgenteTest {
         assertTrue(Providers.all.all { it.model.isNotBlank() })
     }
 }
+
+class ContextManagerTest {
+    @org.junit.Test
+    fun `contagem conservadora e niveis`() {
+        org.junit.Assert.assertEquals(0, ContextManager.estimate(""))
+        org.junit.Assert.assertTrue(ContextManager.estimate("a".repeat(300)) >= 100)
+        org.junit.Assert.assertEquals(0, ContextManager.level(5_000))
+        org.junit.Assert.assertEquals(1, ContextManager.level(15_000))
+        org.junit.Assert.assertEquals(2, ContextManager.level(16_000))
+        org.junit.Assert.assertEquals(72, ContextManager.percent(14_400))
+    }
+}
