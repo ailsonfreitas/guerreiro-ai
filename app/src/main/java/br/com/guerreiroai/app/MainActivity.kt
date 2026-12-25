@@ -137,16 +137,69 @@ private fun GuerreiroApp() {
     var apiKeyPresent by remember { mutableStateOf(SecureKeyStore.exists(context)) }
     var autoModel by rememberSaveable { mutableStateOf(true) }
     var manualModel by rememberSaveable { mutableStateOf("openrouter/free") }
-    val messages = remember { mutableStateListOf<UiMessage>() }
+    val sessions = remember { mutableStateListOf<Session>().apply { addAll(SessionStore.load(context)) } }
+    var currentId by rememberSaveable { mutableStateOf(sessions.firstOrNull()?.id ?: System.currentTimeMillis()) }
+    var search by rememberSaveable { mutableStateOf("") }
+    val messages = remember {
+        mutableStateListOf<UiMessage>().apply {
+            sessions.firstOrNull()?.messages?.forEach { add(UiMessage(it.role, it.text)) }
+        }
+    }
+
+    fun persist() {
+        if (messages.isEmpty()) return
+        val now = System.currentTimeMillis()
+        val title = messages.firstOrNull { it.role == "user" }?.text
+            ?.replace("\n", " ")?.take(42)?.ifBlank { "Sessão" } ?: "Sessão"
+        val existing = sessions.firstOrNull { it.id == currentId }
+        if (existing == null) {
+            sessions.add(0, Session(currentId, title, now,
+                messages.map { StoredMessage(it.role, it.text) }.toMutableList()))
+        } else {
+            existing.title = title
+            existing.updatedAt = now
+            existing.messages.clear()
+            existing.messages.addAll(messages.map { StoredMessage(it.role, it.text) })
+            sessions.sortByDescending { it.updatedAt }
+        }
+        SessionStore.save(context, sessions)
+    }
+
+    fun newSession() {
+        persist()
+        currentId = System.currentTimeMillis()
+        messages.clear()
+        screen = "chat"
+        info = "Nova sessão iniciada."
+    }
+
+    fun openSession(session: Session) {
+        persist()
+        currentId = session.id
+        messages.clear()
+        session.messages.forEach { messages.add(UiMessage(it.role, it.text)) }
+        screen = "chat"
+    }
+
+    fun deleteSession(session: Session) {
+        sessions.remove(session)
+        SessionStore.save(context, sessions)
+        if (session.id == currentId) {
+            currentId = System.currentTimeMillis()
+            messages.clear()
+        }
+    }
 
     fun sendText(raw: String) {
         val text = raw.trim()
         if (text.isEmpty() || busy) return
         input = ""
         messages.add(UiMessage("user", text))
+        persist()
         val key = SecureKeyStore.read(context)
         if (key.isNullOrBlank()) {
             messages.add(UiMessage("assistant", "Antes de conversar, abra Configurações e salve sua chave OpenRouter."))
+            persist()
             return
         }
         busy = true
@@ -163,8 +216,10 @@ private fun GuerreiroApp() {
                     } else throw firstError
                 }
                 messages.add(UiMessage("assistant", reply))
+                persist()
             } catch (e: Exception) {
                 messages.add(UiMessage("assistant", "Não consegui concluir a solicitação: ${e.message ?: "erro de conexão"}"))
+                persist()
             } finally {
                 busy = false
             }
@@ -181,39 +236,88 @@ private fun GuerreiroApp() {
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Emblem(48)
+                        WarriorAvatar(52)
                         Spacer(Modifier.width(12.dp))
                         Column {
-                            Text("GUERREIRO AI", color = Neon, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
-                            Text("Seu agente pessoal", color = TextMuted, fontSize = 12.sp)
+                            Text("Guerreiro", color = TextMain, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(Modifier.size(7.dp).background(Color(0xFF35E065), CircleShape))
+                                Spacer(Modifier.width(6.dp))
+                                Text(if (apiKeyPresent) "Online • Agente de IA" else "Configure a chave • Agente de IA", color = TextMuted, fontSize = 12.sp)
+                            }
                         }
                     }
-                    Spacer(Modifier.height(12.dp))
+                    BasicTextField(
+                        value = search,
+                        onValueChange = { search = it },
+                        modifier = Modifier.fillMaxWidth().background(Panel2, RoundedCornerShape(12.dp))
+                            .border(1.dp, Border, RoundedCornerShape(12.dp)).padding(13.dp),
+                        textStyle = TextStyle(color = TextMain, fontSize = 14.sp),
+                        singleLine = true,
+                        decorationBox = { inner ->
+                            Box {
+                                if (search.isEmpty()) Text("Buscar sessões...", color = TextMuted, fontSize = 14.sp)
+                                inner()
+                            }
+                        }
+                    )
                     Button(
-                        onClick = { messages.clear(); screen = "chat"; scope.launch { drawerState.close() }; info = "Nova conversa iniciada." },
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = ButtonDefaults.buttonColors(containerColor = Neon, contentColor = Bg)
+                        onClick = { newSession(); scope.launch { drawerState.close() } },
+                        modifier = Modifier.fillMaxWidth().height(52.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = Neon, contentColor = Color.White)
                     ) {
                         Icon(Icons.Default.Add, contentDescription = null)
                         Spacer(Modifier.width(8.dp))
-                        Text("Nova conversa", fontWeight = FontWeight.Bold)
+                        Text("Nova sessão", fontWeight = FontWeight.Bold, fontSize = 16.sp)
                     }
-                    NavigationDrawerItem(
-                        label = { Text("Chat", color = TextMain) },
-                        selected = screen == "chat",
-                        onClick = { screen = "chat"; scope.launch { drawerState.close() } }
-                    )
-                    NavigationDrawerItem(
-                        label = { Text("Configurações", color = TextMain) },
-                        icon = { Icon(Icons.Default.Settings, contentDescription = null, tint = Neon) },
-                        selected = screen == "settings",
-                        onClick = { screen = "settings"; scope.launch { drawerState.close() } }
-                    )
+                    Text("Sessões", color = TextMuted, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    val visible = sessions.filter {
+                        search.isBlank() || it.title.contains(search, ignoreCase = true)
+                    }
+                    if (visible.isEmpty()) {
+                        Text(
+                            if (sessions.isEmpty()) "Nenhuma sessão ainda. Comece uma conversa e ela aparece aqui."
+                            else "Nenhuma sessão encontrada para essa busca.",
+                            color = TextMuted, fontSize = 13.sp, lineHeight = 19.sp
+                        )
+                    }
+                    LazyColumn(
+                        Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        items(visible, key = { it.id }) { session ->
+                            Row(
+                                Modifier.fillMaxWidth()
+                                    .background(if (session.id == currentId) Panel2 else Color.Transparent, RoundedCornerShape(12.dp))
+                                    .border(1.dp, if (session.id == currentId) Border else Color.Transparent, RoundedCornerShape(12.dp))
+                                    .clickable { openSession(session); scope.launch { drawerState.close() } }
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(session.title, color = TextMain, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+                                    Text(formatSessionDate(session.updatedAt), color = TextMuted, fontSize = 12.sp)
+                                }
+                                IconButton(onClick = { deleteSession(session) }, modifier = Modifier.size(32.dp)) {
+                                    Icon(Icons.Default.DeleteOutline, contentDescription = "Apagar sessão", tint = TextMuted, modifier = Modifier.size(18.dp))
+                                }
+                            }
+                        }
+                    }
                     Divider(color = Border)
-                    Text("CONVERSAS", color = TextMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp)
-                    Text("Conversa atual", color = TextMain, modifier = Modifier.fillMaxWidth().background(Panel2, RoundedCornerShape(10.dp)).padding(12.dp))
-                    Spacer(Modifier.weight(1f))
-                    Text("Versão 0.2.0", color = TextMuted, fontSize = 11.sp)
+                    Row(
+                        Modifier.fillMaxWidth().clickable { screen = "perfil"; scope.launch { drawerState.close() } }.padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        WarriorAvatar(44)
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text("Meu perfil", color = TextMain, fontWeight = FontWeight.SemiBold)
+                            Text("Versão 0.3.0", color = Neon, fontSize = 12.sp)
+                        }
+                        Icon(Icons.Default.Settings, contentDescription = "Configurações", tint = TextMuted)
+                    }
                 }
             },
             gesturesEnabled = true
@@ -744,5 +848,21 @@ private fun SoonScreen(modifier: Modifier, title: String, text: String) {
         Text(title, color = TextMain, fontSize = 24.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(10.dp))
         Text(text, color = TextMuted, fontSize = 14.sp, lineHeight = 21.sp)
+    }
+}
+
+private fun formatSessionDate(time: Long): String {
+    val now = java.util.Calendar.getInstance()
+    val date = java.util.Calendar.getInstance().apply { timeInMillis = time }
+    val sameDay = now.get(java.util.Calendar.YEAR) == date.get(java.util.Calendar.YEAR) &&
+        now.get(java.util.Calendar.DAY_OF_YEAR) == date.get(java.util.Calendar.DAY_OF_YEAR)
+    val yesterday = java.util.Calendar.getInstance().apply { add(java.util.Calendar.DAY_OF_YEAR, -1) }
+    val isYesterday = yesterday.get(java.util.Calendar.YEAR) == date.get(java.util.Calendar.YEAR) &&
+        yesterday.get(java.util.Calendar.DAY_OF_YEAR) == date.get(java.util.Calendar.DAY_OF_YEAR)
+    val hour = java.text.SimpleDateFormat("HH:mm", java.util.Locale("pt", "BR")).format(java.util.Date(time))
+    return when {
+        sameDay -> "Hoje • $hour"
+        isYesterday -> "Ontem • $hour"
+        else -> java.text.SimpleDateFormat("dd 'de' MMM • HH:mm", java.util.Locale("pt", "BR")).format(java.util.Date(time))
     }
 }
