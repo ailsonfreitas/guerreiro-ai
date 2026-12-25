@@ -1,6 +1,7 @@
 package br.com.guerreiroai.app
 
 import android.os.Bundle
+import android.os.Build
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.animation.AnimatedVisibility
@@ -22,8 +23,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.Image
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -80,6 +86,10 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
+import coil.ImageLoader
+import coil.compose.AsyncImage
+import coil.decode.GifDecoder
+import coil.decode.ImageDecoderDecoder
 
 private val Bg = Color(0xFF050806)
 private val Panel = Color(0xFF0C1510)
@@ -258,6 +268,39 @@ private fun GuerreiroApp() {
 }
 
 @Composable
+private fun WarriorAvatar(size: Int) {
+    Image(
+        painter = painterResource(R.drawable.warrior_avatar),
+        contentDescription = "GUERREIRO AI",
+        contentScale = ContentScale.Crop,
+        modifier = Modifier.size(size.dp).clip(CircleShape).border(1.dp, Border, CircleShape)
+    )
+}
+
+@Composable
+private fun WarriorWorkingAnimation(modifier: Modifier = Modifier) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val imageLoader = remember {
+        ImageLoader.Builder(context)
+            .components {
+                if (Build.VERSION.SDK_INT >= 28) {
+                    add(ImageDecoderDecoder.Factory())
+                } else {
+                    add(GifDecoder.Factory())
+                }
+            }
+            .build()
+    }
+    AsyncImage(
+        model = R.drawable.warrior_working,
+        imageLoader = imageLoader,
+        contentDescription = "Animação do Guerreiro trabalhando",
+        contentScale = ContentScale.Fit,
+        modifier = modifier
+    )
+}
+
+@Composable
 private fun Emblem(size: Int) {
     Box(
         Modifier.size(size.dp)
@@ -278,6 +321,11 @@ private fun ChatScreen(
     onInfoDismiss: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
+    val listState = rememberLazyListState()
+    LaunchedEffect(messages.size, busy) {
+        val lastIndex = messages.lastIndex + if (busy) 1 else 0
+        if (lastIndex >= 0) listState.animateScrollToItem(lastIndex)
+    }
     Column(modifier.fillMaxSize().background(Bg)) {
         AnimatedVisibility(visible = info.isNotBlank(), enter = fadeIn(), exit = fadeOut()) {
             Row(
@@ -297,8 +345,13 @@ private fun ChatScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center
             ) {
-                Emblem(92)
-                Spacer(Modifier.height(24.dp))
+                Image(
+                    painter = painterResource(R.drawable.hero_portrait),
+                    contentDescription = "GUERREIRO AI",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxWidth().height(255.dp)
+                )
+                Spacer(Modifier.height(12.dp))
                 Text("O que vamos construir hoje?", color = TextMain, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(10.dp))
                 Text(
@@ -314,6 +367,7 @@ private fun ChatScreen(
             }
         } else {
             LazyColumn(
+                state = listState,
                 modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 14.dp),
                 reverseLayout = false,
                 verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -323,10 +377,19 @@ private fun ChatScreen(
                 }
                 if (busy) {
                     item {
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 6.dp)) {
-                            Emblem(26)
-                            Spacer(Modifier.width(10.dp))
-                            Text("Guerreiro está trabalhando...", color = Neon, fontSize = 12.sp)
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            WarriorWorkingAnimation(
+                                modifier = Modifier.fillMaxWidth().height(270.dp)
+                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(Modifier.size(7.dp).background(Neon, CircleShape))
+                                Spacer(Modifier.width(8.dp))
+                                Text("GUERREIRO está trabalhando...", color = Neon, fontSize = 12.sp)
+                            }
                         }
                     }
                 }
@@ -340,7 +403,7 @@ private fun MessageBubble(message: UiMessage) {
     val user = message.role == "user"
     Row(Modifier.fillMaxWidth(), horizontalArrangement = if (user) Arrangement.End else Arrangement.Start) {
         if (!user) {
-            Emblem(28)
+            WarriorAvatar(28)
             Spacer(Modifier.width(8.dp))
         }
         Column(

@@ -1,10 +1,11 @@
-# GUERREIRO AI — base Android 0.1.0
+# GUERREIRO AI — base Android 0.1.1
 
 Projeto Android nativo em Kotlin + Jetpack Compose, preparado para compilar um APK de teste por GitHub Actions.
 
 ## O que já existe nesta base
 
 - Interface inicial em preto e verde neon, com menu lateral.
+- Retrato estático do Guerreiro quando está em repouso e GIF neural em loop somente durante o processamento da resposta.
 - Tela de chat que envia mensagens para OpenRouter.
 - Modo automático usando `openrouter/free`.
 - Campo para selecionar manualmente um identificador de modelo.
@@ -17,7 +18,7 @@ Projeto Android nativo em Kotlin + Jetpack Compose, preparado para compilar um A
 
 Esta é a primeira base funcional, não o GUERREIRO AI completo. Ainda faltam: login Google, banco de dados e sincronização na nuvem entre os dois celulares, memória permanente, resumos automáticos e descarte de mensagens antigas por limite de contexto, upload/análise de imagens e documentos, pesquisa web e ferramentas de agente, terminal Linux isolado e histórico persistente de conversas.
 
-A chave OpenRouter fica guardada apenas no aparelho onde foi digitada nesta versão. Ela não é sincronizada para o segundo celular. A conexão direta do app com OpenRouter também não substitui um backend seguro para um agente com ferramentas: isso será tratado na etapa de nuvem.
+A animação de trabalho usa o GIF recuperado da outra sessão (24 quadros, 10 fps), otimizado para 720 × 898 para reduzir o tamanho do APK sem mudar a sequência. A chave OpenRouter fica guardada apenas no aparelho onde foi digitada nesta versão. Ela não é sincronizada para o segundo celular. A conexão direta do app com OpenRouter também não substitui um backend seguro para um agente com ferramentas: isso será tratado na etapa de nuvem.
 
 ## Como a conexão funciona
 
