@@ -35,6 +35,11 @@ object Providers {
     fun effectiveModel(c: Context): String =
         if (autoFree(c) && current(c).id == "openrouter") "openrouter/free" else model(c)
     fun isFree(modelId: String) = modelId.contains("free", ignoreCase = true)
+    /** Modelos conhecidos do provedor (última lista buscada), grátis primeiro. */
+    fun knownModels(c: Context): List<String> =
+        prefs(c).getString("models_" + current(c).id, "").orEmpty()
+            .split("\n").filter { it.isNotBlank() }
+            .sortedByDescending { isFree(it) }
 
     fun key(c: Context): String? {
         val id = current(c).id
@@ -57,7 +62,9 @@ object Providers {
             connection.readTimeout = 20_000
             if (key != null) connection.setRequestProperty("Authorization", "Bearer $key")
             val data = JSONObject(connection.inputStream.bufferedReader().use { it.readText() }).getJSONArray("data")
-            List(data.length()) { data.getJSONObject(it).getString("id") }
+            val list = List(data.length()) { data.getJSONObject(it).getString("id") }
+            prefs(c).edit().putString("models_" + current(c).id, list.joinToString("\n")).apply()
+            list
         }
     }
 }

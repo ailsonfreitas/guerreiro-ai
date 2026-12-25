@@ -13,7 +13,7 @@ object OpenRouterClient {
     private const val CHAT_URL = "https://openrouter.ai/api/v1/chat/completions"
     private const val SYSTEM_PROMPT = "Você é o GUERREIRO AI, um assistente pessoal inteligente, leal, adaptável e objetivo. Ajude a planejar e resolver tarefas com clareza. Não afirme que executou ações externas ou criou arquivos quando isso não aconteceu."
 
-    suspend fun sendMessage(apiKey: String, model: String, history: List<ChatTurn>, systemPrompt: String = SYSTEM_PROMPT, baseUrl: String = "https://openrouter.ai/api/v1"): String =
+    suspend fun sendMessage(apiKey: String, model: String, history: List<ChatTurn>, systemPrompt: String = SYSTEM_PROMPT, baseUrl: String = "https://openrouter.ai/api/v1", fallbackModels: List<String> = emptyList()): String =
         withContext(Dispatchers.IO) {
             val messages = JSONArray().apply {
                 put(JSONObject().put("role", "system").put("content", systemPrompt))
@@ -31,11 +31,22 @@ object OpenRouterClient {
                     }
                 }
             }
-            val body = JSONObject()
-                .put("model", model)
-                .put("messages", messages)
-                .put("temperature", 0.7)
-            request(apiKey, body, "$baseUrl/chat/completions")
+            val candidates = (listOf(model) + fallbackModels).distinct().take(4)
+            var lastError: Exception? = null
+            for (candidate in candidates) {
+                try {
+                    val body = JSONObject()
+                        .put("model", candidate)
+                        .put("messages", messages)
+                        .put("temperature", 0.7)
+                    return@withContext request(apiKey, body, "$baseUrl/chat/completions")
+                } catch (e: IllegalStateException) {
+                    lastError = e
+                    // Só troca de modelo sozinho no 503 (provedor sobrecarregado).
+                    if (e.message?.contains("503") != true) throw e
+                }
+            }
+            throw lastError ?: IllegalStateException("Falha ao falar com o provedor.")
         }
 
     suspend fun testConnection(apiKey: String): String = withContext(Dispatchers.IO) {

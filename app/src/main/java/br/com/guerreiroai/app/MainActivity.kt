@@ -277,7 +277,10 @@ private fun GuerreiroApp() {
                         else ChatTurn(msg.role, msg.text, dataUrl)
                     }
                     val reply = try {
-                        OpenRouterClient.sendMessage(key, model, history, systemPrompt, provider.url)
+                        OpenRouterClient.sendMessage(
+                            key, model, history, systemPrompt, provider.url,
+                            if (Providers.autoFree(app)) Providers.knownModels(app) else emptyList()
+                        )
                     } catch (e: kotlinx.coroutines.CancellationException) {
                         throw e
                     } catch (e: Exception) {
