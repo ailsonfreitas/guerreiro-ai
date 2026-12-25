@@ -22,6 +22,15 @@ enum class FallbackAction { RETRY_SAME, SWITCH, STOP }
 object ModelFallback {
     const val MAX_MODELS_PER_MESSAGE = 4
 
+    /** Orçamento de tempo das tentativas de modelo numa etapa (ms). */
+    const val STEP_BUDGET_MS = 90_000L
+    /** Teto de uma tentativa: modelo de chat que não respondeu em 35s travou. */
+    const val ATTEMPT_TIMEOUT_MS = 35_000L
+
+    /** Quanto a próxima tentativa pode esperar, dado o já gasto na etapa. 0 = acabou. */
+    fun attemptTimeoutMs(elapsedMs: Long): Long =
+        minOf(ATTEMPT_TIMEOUT_MS, STEP_BUDGET_MS - elapsedMs).coerceAtLeast(0L)
+
     /** Cadeia curada por provedor: só modelos de CHAT, grátis/free-tier primeiro. */
     private val chains = mapOf(
         "openrouter" to listOf("openrouter/free"),
@@ -101,6 +110,8 @@ object ModelFallback {
             code in listOf(429, 401, 403, 404, 410, 402, 400) -> FallbackAction.SWITCH
             code != null && code in 500..599 ->
                 if (alreadyRetriedSame) FallbackAction.SWITCH else FallbackAction.RETRY_SAME
+            // Timeout já esperou o teto inteiro: repetir o mesmo dobra a espera.
+            error.kind == ProviderException.Kind.TIMEOUT -> FallbackAction.SWITCH
             error.kind != ProviderException.Kind.HTTP ->
                 if (alreadyRetriedSame) FallbackAction.SWITCH else FallbackAction.RETRY_SAME
             else -> FallbackAction.STOP

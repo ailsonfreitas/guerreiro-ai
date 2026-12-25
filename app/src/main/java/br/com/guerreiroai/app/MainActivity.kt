@@ -307,6 +307,7 @@ private fun GuerreiroApp() {
                 val keep = if (messages.size > ContextManager.KEEP_RECENT + 2)
                     ContextManager.KEEP_RECENT else 1
                 if (messages.size <= keep) return estimated <= ContextManager.LIMIT
+                Agente.status.value = "Compactando contexto..."
                 info = "Compactando contexto..."
                 return try {
                     val old = messages.dropLast(keep)
@@ -317,7 +318,7 @@ private fun GuerreiroApp() {
                     var summary: String? = null
                     var summaryError: Exception? = null
                     val summaryModels = (listOf(model) + Providers.knownModels(app, provider)
-                        .filter { Providers.isFree(it) }).distinct().take(5)
+                        .filter { Providers.isFree(it) }).distinct().take(2)
                     for (summaryModel in summaryModels) {
                         try {
                             val candidate = OpenRouterClient.sendMessage(
@@ -430,6 +431,8 @@ private fun GuerreiroApp() {
                             .filter { !ModelFallback.inCooldown(app, it.first.id, it.second) }
                             .ifEmpty { chain.distinctBy { it.first.id to it.second }.take(1) }
                             .take(ModelFallback.MAX_MODELS_PER_MESSAGE)
+                        Agente.status.value = "Pensando..."
+                        val stepStart = System.currentTimeMillis()
                         var result: String? = null
                         var lastError: Exception? = null
                         var answeredBy: Triple<Provider, String, String>? = null
@@ -439,10 +442,21 @@ private fun GuerreiroApp() {
                             while (true) {
                                 try {
                                     if (candidate != candidates.first()) {
+                                        Agente.status.value =
+                                            "Trocando para ${attemptProvider.name} • $attemptModel..."
                                         info = "Trocando para ${attemptProvider.name} • $attemptModel..."
                                     }
+                                    // Orçamento da etapa: as tentativas dividem 90s,
+                                    // nenhuma espera o timeout inteiro em série.
+                                    val attemptMs = ModelFallback.attemptTimeoutMs(
+                                        System.currentTimeMillis() - stepStart
+                                    )
+                                    if (attemptMs <= 0L) throw (lastError
+                                        ?: ProviderException(null, ProviderException.Kind.TIMEOUT, null,
+                                            "Tempo esgotado tentando os modelos."))
                                     result = OpenRouterClient.sendMessage(
-                                        attemptKey, attemptModel, history, systemPrompt, attemptProvider.url
+                                        attemptKey, attemptModel, history, systemPrompt,
+                                        attemptProvider.url, timeoutMs = attemptMs
                                     )
                                     answeredBy = candidate
                                     ModelFallback.clearCooldown(app, attemptProvider.id, attemptModel)
@@ -492,6 +506,11 @@ private fun GuerreiroApp() {
                         }
                     } else {
                         external = true
+                        Agente.status.value = when (action.type) {
+                            "navegar" -> "Pesquisando 🔍..."
+                            "terminal" -> "Terminal ⏣..."
+                            else -> "GUERREIRO está trabalhando..."
+                        }
                         val result = Agente.execute(app, action)
                         if (result.contains("recusou", ignoreCase = true)) {
                             refusedActions.add(action.type + ":" + action.value)
@@ -507,6 +526,7 @@ private fun GuerreiroApp() {
                 messages.add(UiMessage("assistant", "Não consegui concluir: ${e.message ?: "erro de conexão"}"))
             } finally {
                 persist()
+                Agente.status.value = "GUERREIRO está trabalhando..."
                 busy = false
                 WorkService.stop(app)
             }
@@ -1191,7 +1211,7 @@ private fun ChatScreen(
                             Spacer(Modifier.width(8.dp))
                             Box(Modifier.size(7.dp).background(Neon, CircleShape))
                             Spacer(Modifier.width(6.dp))
-                            Text("GUERREIRO está trabalhando...", color = Neon, fontSize = 12.sp)
+                            Text(Agente.status.value, color = Neon, fontSize = 12.sp)
                         }
                     }
                 }

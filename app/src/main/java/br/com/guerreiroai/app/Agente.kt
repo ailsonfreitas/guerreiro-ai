@@ -29,6 +29,8 @@ class Approval(val action: Action, val answer: CompletableDeferred<Boolean> = Co
 object Agente {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     val busy = mutableStateOf(false)
+    /** O que está fazendo agora, mostrado no indicador (nada de genérico eterno). */
+    val status = mutableStateOf("GUERREIRO está trabalhando...")
     val approval = mutableStateOf<Approval?>(null)
     var job: Job? = null
     const val MAX_STEPS = 8
@@ -160,8 +162,8 @@ object Agente {
                     "Falha ao abrir a página: ${e.message ?: e.javaClass.simpleName}"
                 })
         }
-        return withTimeoutOrNull(40_000) { deferred.await() }
-            ?: "A página demorou demais (mais de 40 segundos) e foi abandonada."
+        return withTimeoutOrNull(25_000) { deferred.await() }
+            ?: "A página demorou demais (mais de 25 segundos) e foi abandonada."
     }
 
     private fun fetchPageBlocking(startUrl: String): String {
@@ -172,7 +174,7 @@ object Agente {
             // Redirect manual: só https, fora da rede local, máx. 3.
             connection.instanceFollowRedirects = false
             connection.connectTimeout = 10_000
-            connection.readTimeout = 15_000
+            connection.readTimeout = 10_000
             connection.setRequestProperty("User-Agent",
                 "Mozilla/5.0 (Linux; Android) GuerreiroAI/0.9")
             connection.setRequestProperty("Accept", "text/html,text/plain,*/*")

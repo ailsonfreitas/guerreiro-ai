@@ -1,9 +1,14 @@
 package br.com.guerreiroai.app
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -15,8 +20,8 @@ object OpenRouterClient {
     private const val DEFAULT_BASE_URL = "https://openrouter.ai/api/v1"
     private const val SYSTEM_PROMPT = "Você é o GUERREIRO AI, um assistente pessoal inteligente, leal, adaptável e objetivo. Ajude a planejar e resolver tarefas com clareza. Não afirme que executou ações externas ou criou arquivos quando isso não aconteceu."
 
-    suspend fun sendMessage(apiKey: String, model: String, history: List<ChatTurn>, systemPrompt: String = SYSTEM_PROMPT, baseUrl: String = DEFAULT_BASE_URL): String =
-        withContext(Dispatchers.IO) {
+    suspend fun sendMessage(apiKey: String, model: String, history: List<ChatTurn>, systemPrompt: String = SYSTEM_PROMPT, baseUrl: String = DEFAULT_BASE_URL, timeoutMs: Long = ModelFallback.ATTEMPT_TIMEOUT_MS): String =
+        coroutineScope {
             currentCoroutineContext().ensureActive()
             val messages = JSONArray().apply {
                 put(JSONObject().put("role", "system").put("content", systemPrompt))
@@ -38,21 +43,41 @@ object OpenRouterClient {
                 .put("model", model)
                 .put("messages", messages)
                 .put("temperature", 0.7)
-            // Sem retry interno: em 429/503 quem reage é o fallback, trocando de
-            // modelo/provedor na hora — e o botão Parar não fica preso em espera.
-            requestOnce(apiKey, body, "$baseUrl/chat/completions")
+            // Sem retry interno: quem reage é o fallback. A tentativa tem teto
+            // e é cancelável de verdade: no timeout ou no botão Parar, a
+            // conexão é derrubada (disconnect) em vez de esperar o socket.
+            val connectionRef = java.util.concurrent.atomic.AtomicReference<HttpURLConnection?>()
+            val deferred = async(Dispatchers.IO) {
+                requestOnce(apiKey, body, "$baseUrl/chat/completions", connectionRef)
+            }
+            try {
+                withTimeout(timeoutMs.coerceAtLeast(1_000L)) { deferred.await() }
+            } catch (e: TimeoutCancellationException) {
+                connectionRef.get()?.disconnect()
+                if (!currentCoroutineContext().isActive) throw CancellationException()
+                throw ProviderException(
+                    null, ProviderException.Kind.TIMEOUT, null,
+                    "O modelo $model não respondeu em ${timeoutMs / 1000} segundos."
+                )
+            } catch (e: CancellationException) {
+                connectionRef.get()?.disconnect()
+                throw e
+            }
         }
 
     /** Teste rápido de conexão com qualquer provedor compatível (padrão: OpenRouter grátis). */
     suspend fun testConnection(apiKey: String, baseUrl: String = DEFAULT_BASE_URL, model: String = "openrouter/free"): String =
-        withContext(Dispatchers.IO) {
+        coroutineScope {
             val messages = JSONArray()
                 .put(JSONObject().put("role", "user").put("content", "Responda somente: conexão OK."))
             val body = JSONObject()
                 .put("model", model)
                 .put("messages", messages)
                 .put("max_tokens", 20)
-            requestOnce(apiKey, body, "$baseUrl/chat/completions")
+            val connectionRef = java.util.concurrent.atomic.AtomicReference<HttpURLConnection?>()
+            async(Dispatchers.IO) {
+                requestOnce(apiKey, body, "$baseUrl/chat/completions", connectionRef)
+            }.await()
         }
 
     /**
@@ -70,17 +95,21 @@ object OpenRouterClient {
         return text
     }
 
-    private fun requestOnce(apiKey: String, body: JSONObject, url: String): String {
+    private fun requestOnce(
+        apiKey: String, body: JSONObject, url: String,
+        connectionRef: java.util.concurrent.atomic.AtomicReference<HttpURLConnection?>? = null
+    ): String {
         val model = body.optString("model")
         val connection = (URL(url).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
-            connectTimeout = 15_000
-            readTimeout = 60_000
+            connectTimeout = 10_000
+            readTimeout = 40_000
             doOutput = true
             setRequestProperty("Authorization", "Bearer $apiKey")
             setRequestProperty("Content-Type", "application/json; charset=utf-8")
             setRequestProperty("X-Title", "GUERREIRO AI")
         }
+        connectionRef?.set(connection)
 
         return try {
             try {

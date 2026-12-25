@@ -21,8 +21,8 @@ class ModelFallbackTest {
         assertEquals(FallbackAction.RETRY_SAME, ModelFallback.decide(http(503), false))
         assertEquals(FallbackAction.SWITCH, ModelFallback.decide(http(503), true))
         val timeout = ProviderException(null, ProviderException.Kind.TIMEOUT, null, "timeout")
-        assertEquals(FallbackAction.RETRY_SAME, ModelFallback.decide(timeout, false))
-        assertEquals(FallbackAction.SWITCH, ModelFallback.decide(timeout, true))
+        // Timeout já esperou o teto: troca na hora, nunca repete o mesmo.
+        assertEquals(FallbackAction.SWITCH, ModelFallback.decide(timeout, false))
         val empty = ProviderException(200, ProviderException.Kind.EMPTY, null, "vazio")
         assertEquals(FallbackAction.RETRY_SAME, ModelFallback.decide(empty, false))
     }
@@ -81,5 +81,14 @@ class ValidatedChainTest {
             listOf("gemini-flash-latest"),
             ModelFallback.validatedChain(gemini, emptyList())
         )
+    }
+
+    @Test
+    fun orcamentoDaEtapaLimitaTentativas() {
+        assertEquals(35_000L, ModelFallback.attemptTimeoutMs(0L))
+        assertEquals(35_000L, ModelFallback.attemptTimeoutMs(35_000L))
+        assertEquals(20_000L, ModelFallback.attemptTimeoutMs(70_000L))
+        assertEquals(0L, ModelFallback.attemptTimeoutMs(90_000L))
+        assertEquals(0L, ModelFallback.attemptTimeoutMs(200_000L))
     }
 }
