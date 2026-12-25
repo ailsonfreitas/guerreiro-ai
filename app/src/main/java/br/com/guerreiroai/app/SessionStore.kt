@@ -7,7 +7,16 @@ import java.io.File
 import org.json.JSONArray
 import org.json.JSONObject
 
-data class StoredMessage(val role: String, val text: String, val image: String? = null)
+data class StoredMessage(
+    val role: String,
+    val text: String,
+    val image: String? = null,
+    // Metadados da ação: text guarda só conteúdo apresentável.
+    val actionType: String? = null,
+    val actionValue: String? = null,
+    val actionStatus: String? = null,
+    val actionResult: String? = null
+)
 
 data class Session(
     val id: Long,
@@ -76,7 +85,11 @@ object SessionStore {
                         StoredMessage(
                             m?.optString("role", "user") ?: "user",
                             m?.optString("text", "") ?: "",
-                            m?.optString("image", "")?.ifBlank { null }
+                            m?.optString("image", "")?.ifBlank { null },
+                            m?.optString("actionType", "")?.ifBlank { null },
+                            m?.optString("actionValue", "")?.ifBlank { null },
+                            m?.optString("actionStatus", "")?.ifBlank { null },
+                            m?.optString("actionResult", "")?.ifBlank { null }
                         )
                     }
                 )
@@ -86,6 +99,67 @@ object SessionStore {
         } catch (e: Exception) {
             null
         }
+    }
+
+
+    /**
+     * Migração idempotente do histórico antigo: comando cru salvo como
+     * bolha do assistente vira card de ação tipado (texto apresentável
+     * separado), ação em execução ao fechar vira erro. Rodar de novo não
+     * muda nada nem duplica.
+     */
+    internal fun migrateMessages(messages: List<StoredMessage>): Pair<List<StoredMessage>, Boolean> {
+        var changed = false
+        val out = mutableListOf<StoredMessage>()
+        for (m in messages) {
+            when {
+                m.role == "action" && m.actionType == null -> {
+                    changed = true
+                    out += m.copy(
+                        text = "",
+                        actionType = m.text.substringBefore("\n").ifBlank { "navegar" },
+                        actionValue = m.text.substringAfter("\n", ""),
+                        actionStatus = m.actionStatus ?: Agente.STATUS_SUCCESS
+                    )
+                }
+                m.role == "action" && m.actionStatus == Agente.STATUS_RUNNING -> {
+                    changed = true
+                    out += m.copy(actionStatus = Agente.STATUS_ERROR,
+                        actionResult = m.actionResult ?: "Tarefa interrompida.")
+                }
+                m.role == "assistant" -> {
+                    val action = Agente.displayAction(m.text)
+                    val visible = Agente.sanitizeForDisplay(m.text)
+                    if (action == null && !Agente.hasControlSyntax(m.text)) {
+                        out += m
+                    } else {
+                        changed = true
+                        if (visible.isNotBlank()) out += m.copy(text = visible)
+                        if (action != null) out += StoredMessage(
+                            role = "action", text = "",
+                            actionType = action.type, actionValue = action.value,
+                            actionStatus = Agente.STATUS_SUCCESS
+                        )
+                    }
+                }
+                else -> out += m
+            }
+        }
+        return out to changed
+    }
+
+    /** Aplica a migração em todas as sessões; true se algo mudou. */
+    internal fun migrateSessions(sessions: MutableList<Session>): Boolean {
+        var changed = false
+        sessions.forEach { session ->
+            val (migrated, didChange) = migrateMessages(session.messages)
+            if (didChange) {
+                changed = true
+                session.messages.clear()
+                session.messages.addAll(migrated)
+            }
+        }
+        return changed
     }
 
     /** Aviso para a tela quando sessões foram restauradas do backup. */
@@ -98,6 +172,7 @@ object SessionStore {
         val parsed = stored?.let { parse(it) }
         if (parsed != null && parsed.first.isNotEmpty()) {
             if (!parsed.second) preserveUnreadable(prefs, stored!!)
+            if (migrateSessions(parsed.first)) save(context, parsed.first)
             return parsed.first
         }
         if (stored != null && parsed == null) preserveUnreadable(prefs, stored)
@@ -125,6 +200,10 @@ object SessionStore {
             session.messages.forEach { m ->
                 val obj = JSONObject().put("role", m.role).put("text", m.text)
                 m.image?.let { obj.put("image", it) }
+                m.actionType?.let { obj.put("actionType", it) }
+                m.actionValue?.let { obj.put("actionValue", it) }
+                m.actionStatus?.let { obj.put("actionStatus", it) }
+                m.actionResult?.let { obj.put("actionResult", it) }
                 msgs.put(obj)
             }
             array.put(

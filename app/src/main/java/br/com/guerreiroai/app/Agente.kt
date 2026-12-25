@@ -94,6 +94,12 @@ object Agente {
             else "https://" + url.substring(8))
     }
 
+    // Estados do card de ação (todos recolhidos, inclusive após restaurar).
+    const val STATUS_RUNNING = "RUNNING"
+    const val STATUS_SUCCESS = "SUCCESS"
+    const val STATUS_ERROR = "ERROR"
+    const val STATUS_DENIED = "DENIED"
+
     /** Permissão por efeito: leitura (navegar) não pede; o que muda algo pede. */
     fun needsApproval(type: String): Boolean = type != "navegar"
 
@@ -120,9 +126,29 @@ object Agente {
             }
         Regex("(?im)^\\s*`{0,3}\\s*(navegar|terminal|lembrar)\\s*$\\n\\s*(\\S.*)$")
             .find(clean)?.let { m ->
-                return Action(m.groupValues[1].lowercase(), m.groupValues[2].trim().trim('`'))
+                val type = m.groupValues[1].lowercase()
+                val value = m.groupValues[2].trim().trim('`')
+                // Navegar malformado (sem https) não vira card nem executa.
+                if (type != "navegar" || value.startsWith("https://", true))
+                    return Action(type, value)
             }
         return null
+    }
+
+    /**
+     * Sanitização para exibição/persistência, separada do parse que executa:
+     * pensamento inteiro some, bloco de ação some, ação malformada também
+     * não aparece. Nunca executa nada.
+     */
+    fun sanitizeForDisplay(text: String): String = visibleText(text)
+
+    /** Há sintaxe de comando (válida ou malformada) fora do pensamento? */
+    fun hasControlSyntax(text: String): Boolean {
+        val clean = stripThought(text)
+        return Regex("(?is)(?:`{1,3}|'{3}|~{3})\\s*(?:terminal|navegar|lembrar)\\b")
+            .containsMatchIn(clean) ||
+            Regex("(?im)^\\s*`{0,3}\\s*(?:navegar|terminal|lembrar)\\s*$")
+                .containsMatchIn(clean)
     }
 
     /** Texto visível ao usuário: sem pensamento e sem bloco de ação. */
@@ -131,7 +157,7 @@ object Agente {
         clean = clean.replace(
             Regex("(?is)(?:`{1,3}|'{3}|~{3})\\s*(?:terminal|navegar|lembrar)\\b[^\\n]*\\n.*?(?:`{1,3}|'{3}|~{3}|$)"), " ")
         clean = clean.replace(
-            Regex("(?im)^\\s*`{0,3}\\s*(?:navegar|terminal|lembrar)\\s*$\\n\\s*https://\\S+\\s*$"), " ")
+            Regex("(?im)^\\s*`{0,3}\\s*(?:navegar|terminal|lembrar)\\s*$\\n[^\\n]*$"), " ")
         return clean.trim()
     }
 

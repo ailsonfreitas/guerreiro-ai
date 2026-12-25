@@ -63,3 +63,47 @@ class ToolSeparationTest {
         assertNull(OpenRouterClient.actionFromToolCall("navegar", """{"url":"http://inseguro.com"}"""))
     }
 }
+
+class MigrationTest {
+    @Test
+    fun `migracao converte comando cru e e idempotente`() {
+        val old = listOf(
+            StoredMessage("user", "pesquisa o jogo"),
+            StoredMessage("assistant", "`navegar\nhttps://exemplo.com\n`"),
+            StoredMessage("assistant", "Vou ver.\n```terminal\nls\n```"),
+            StoredMessage("assistant", "Resposta normal.")
+        )
+        val (migrated, changed) = SessionStore.migrateMessages(old)
+        assertTrue(changed)
+        assertEquals(5, migrated.size)
+        assertEquals("action", migrated[1].role)
+        assertEquals("", migrated[1].text)
+        assertEquals("navegar", migrated[1].actionType)
+        assertEquals("https://exemplo.com", migrated[1].actionValue)
+        assertEquals(Agente.STATUS_SUCCESS, migrated[1].actionStatus)
+        assertEquals("Vou ver.", migrated[2].text)
+        assertEquals("terminal", migrated[3].actionType)
+        val (again, changedAgain) = SessionStore.migrateMessages(migrated)
+        assertFalse(changedAgain)
+        assertEquals(migrated, again)
+    }
+
+    @Test
+    fun `acao rodando ao fechar vira erro e malformada some`() {
+        val (migrated, _) = SessionStore.migrateMessages(listOf(
+            StoredMessage("action", "", actionType = "navegar",
+                actionValue = "https://exemplo.com", actionStatus = Agente.STATUS_RUNNING),
+            StoredMessage("assistant", "navegar\nnão é url")
+        ))
+        assertEquals(Agente.STATUS_ERROR, migrated[0].actionStatus)
+        assertTrue(migrated.none { it.text.contains("não é url") })
+    }
+
+    @Test
+    fun `acao dentro do pensamento nao executa nem aparece`() {
+        val reply = "<thought>```navegar\nhttps://exemplo.com\n```</thought>Pronto."
+        assertNull(Agente.parse(reply))
+        assertEquals("Pronto.", Agente.sanitizeForDisplay(reply))
+        assertFalse(Agente.hasControlSyntax(reply))
+    }
+}

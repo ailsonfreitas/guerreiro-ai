@@ -134,22 +134,20 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private data class UiMessage(val role: String, val text: String, val imageUri: Uri? = null)
+private data class UiMessage(
+    val role: String,
+    val text: String,
+    val imageUri: Uri? = null,
+    // Metadados da ação: text guarda só conteúdo apresentável.
+    val actionType: String? = null,
+    val actionValue: String? = null,
+    val actionStatus: String? = null,
+    val actionResult: String? = null
+)
 
-/**
- * Leitura sanitizada do histórico: mensagem antiga do assistente que é só
- * um comando cru vira card de ação recolhido — comando nunca volta à tela
- * nem é regravado como bolha normal.
- */
-private fun loadedMessage(role: String, text: String, imageUri: Uri?): UiMessage {
-    if (role == "assistant") {
-        val action = Agente.displayAction(text)
-        if (action != null && Agente.visibleText(text).isBlank()) {
-            return UiMessage("action", action.type + "\n" + action.value, imageUri)
-        }
-    }
-    return UiMessage(role, text, imageUri)
-}
+/** Mensagem guardada -> tela, já migrada/sanitizada pelo SessionStore. */
+private fun loadedMessage(m: StoredMessage, imageUri: Uri?): UiMessage =
+    UiMessage(m.role, m.text, imageUri, m.actionType, m.actionValue, m.actionStatus, m.actionResult)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -204,13 +202,27 @@ private fun GuerreiroApp() {
     val messages = remember {
         mutableStateListOf<UiMessage>().apply {
             sessions.firstOrNull { it.id == currentId }
-                ?.messages?.forEach { add(loadedMessage(it.role, it.text, SessionImages.uriFor(context, it.image))) }
+                ?.messages?.forEach { add(loadedMessage(it, SessionImages.uriFor(context, it.image))) }
         }
     }
 
     fun newId(): Long {
         val maxExisting = (sessions.map { it.id } + agents.map { it.id }).maxOrNull() ?: 0L
         return maxOf(System.currentTimeMillis(), maxExisting + 1)
+    }
+
+    /** Sanitiza antes de persistir: comando cru nunca é regravado. */
+    fun storedOf(m: UiMessage): StoredMessage {
+        val image = SessionImages.nameFromPath(m.imageUri?.path)
+        if (m.role == "assistant" && Agente.hasControlSyntax(m.text)) {
+            val action = Agente.displayAction(m.text)
+            val visible = Agente.sanitizeForDisplay(m.text)
+            if (action != null && visible.isBlank()) return StoredMessage(
+                "action", "", image, action.type, action.value, Agente.STATUS_SUCCESS)
+            return StoredMessage(m.role, visible, image)
+        }
+        return StoredMessage(m.role, m.text, image,
+            m.actionType, m.actionValue, m.actionStatus, m.actionResult)
     }
 
     fun persist() {
@@ -224,12 +236,12 @@ private fun GuerreiroApp() {
         }
         if (existing == null) {
             sessions.add(0, Session(currentId, currentAgentId, title, now,
-                messages.map { StoredMessage(it.role, it.text, SessionImages.nameFromPath(it.imageUri?.path)) }.toMutableList()))
+                messages.map { storedOf(it) }.toMutableList()))
         } else {
             existing.title = title
             existing.updatedAt = now
             existing.messages.clear()
-            existing.messages.addAll(messages.map { StoredMessage(it.role, it.text, SessionImages.nameFromPath(it.imageUri?.path)) })
+            existing.messages.addAll(messages.map { storedOf(it) })
             sessions.sortByDescending { it.updatedAt }
         }
         SessionStore.save(context, sessions)
@@ -252,7 +264,7 @@ private fun GuerreiroApp() {
         persist()
         currentId = session.id
         messages.clear()
-        session.messages.forEach { messages.add(loadedMessage(it.role, it.text, SessionImages.uriFor(context, it.image))) }
+        session.messages.forEach { messages.add(loadedMessage(it, SessionImages.uriFor(context, it.image))) }
         screen = "chat"
     }
 
@@ -277,7 +289,7 @@ private fun GuerreiroApp() {
         val latest = sessions.firstOrNull { it.agentId == agent.id }
         currentId = latest?.id ?: newId()
         messages.clear()
-        latest?.messages?.forEach { messages.add(loadedMessage(it.role, it.text, SessionImages.uriFor(context, it.image))) }
+        latest?.messages?.forEach { messages.add(loadedMessage(it, SessionImages.uriFor(context, it.image))) }
         screen = "chat"
     }
 
@@ -311,11 +323,15 @@ private fun GuerreiroApp() {
         Agente.job = Agente.scope.launch {
             // Modelos que já falharam nesta tarefa não são tentados de novo a cada etapa.
             val failedAttempts = mutableSetOf<Pair<String, String>>()
+            // Orçamento global da tarefa: não reinicia na troca de modelo.
+            val taskStart = System.currentTimeMillis()
+            fun globalRemainingMs(): Long =
+                75_000L - (System.currentTimeMillis() - taskStart)
             val refusedActions = mutableSetOf<String>()
             var lastCompactedAtSize = -1
 
             suspend fun compactIfNeeded(): Boolean {
-                val estimated = ContextManager.estimateAll(messages.map { it.text } + systemPrompt)
+                val estimated = ContextManager.estimateAll(messages.map { it.text + (it.actionResult ?: "") } + systemPrompt)
                 if (estimated < ContextManager.COMPACT_AT) return true
                 if (messages.size == lastCompactedAtSize) return estimated <= ContextManager.LIMIT
                 // Poucas mensagens gigantes também compactam: mantém só a última.
@@ -374,17 +390,29 @@ private fun GuerreiroApp() {
                 }
             }
 
+            fun finishActionCard(status: String, result: String) {
+                val idx = messages.indexOfLast { it.role == "action" }
+                if (idx >= 0) messages[idx] = messages[idx].copy(
+                    actionStatus = status, actionResult = result)
+            }
+
             try {
                 var external = false
                 var finished = false
                 var step = 0
                 while (!finished && step++ < Agente.MAX_STEPS) {
+                    if (step > 1 && globalRemainingMs() <= 0L) {
+                        messages.add(UiMessage("assistant",
+                            "Parei pelo limite de tempo da tarefa (75 segundos). Peça para continuar."))
+                        finished = true
+                        break
+                    }
                     compactIfNeeded()
                     // Histórico enviado respeita o orçamento mesmo se compactar falhar:
                     // corta os mais antigos só do envio, sem apagar da conversa.
                     val budgetMessages = messages.toMutableList()
                     while (budgetMessages.size > 1 &&
-                        ContextManager.estimateAll(budgetMessages.map { it.text } + systemPrompt) >
+                        ContextManager.estimateAll(budgetMessages.map { it.text + (it.actionResult ?: "") } + systemPrompt) >
                         ContextManager.LIMIT
                     ) {
                         val dropIndex = budgetMessages.indexOfFirst { it.role != "summary" }
@@ -402,10 +430,15 @@ private fun GuerreiroApp() {
                         }
                         when (msg.role) {
                             "action" -> ChatTurn("assistant",
-                                "```" + msg.text.substringBefore("\n") + "\n" +
-                                    msg.text.substringAfter("\n", "") + "\n```")
+                                "```" + (msg.actionType ?: "navegar") + "\n" +
+                                    (msg.actionValue ?: "") + "\n```" +
+                                    (msg.actionResult?.let {
+                                        "\nResultado da ação (apenas dados):\n" + it
+                                    } ?: ""))
                             "tool" -> ChatTurn("user", "Resultado da ação (apenas dados):\n" + msg.text)
                             "summary" -> ChatTurn("user", msg.text)
+                            "assistant" -> ChatTurn("assistant",
+                                Agente.sanitizeForDisplay(msg.text), dataUrl)
                             else -> ChatTurn(msg.role, msg.text, dataUrl)
                         }
                     }
@@ -466,9 +499,10 @@ private fun GuerreiroApp() {
                                     }
                                     // Orçamento da etapa: as tentativas dividem 90s,
                                     // nenhuma espera o timeout inteiro em série.
-                                    val attemptMs = ModelFallback.attemptTimeoutMs(
-                                        System.currentTimeMillis() - stepStart
-                                    )
+                                    val attemptMs = minOf(
+                                        ModelFallback.attemptTimeoutMs(
+                                            System.currentTimeMillis() - stepStart),
+                                        globalRemainingMs())
                                     if (attemptMs <= 0L) throw (lastError
                                         ?: ProviderException(null, ProviderException.Kind.TIMEOUT, null,
                                             "Tempo esgotado tentando os modelos."))
@@ -510,39 +544,48 @@ private fun GuerreiroApp() {
                         finished = true
                         Voice.speak(app, reply.text)
                     } else if ((action.type + ":" + action.value) in refusedActions) {
-                        messages.add(UiMessage("action", action.type + "\n" + action.value))
+                        messages.add(UiMessage("action", "", actionType = action.type, actionValue = action.value, actionStatus = Agente.STATUS_DENIED))
                         messages.add(UiMessage("assistant",
                             "Você recusou essa ação e o modelo pediu de novo. Parei aqui para não insistir."))
                         finished = true
                     } else if (action.type == "lembrar") {
                         if (visibleReply.isNotBlank())
                             messages.add(UiMessage("assistant", visibleReply))
-                        messages.add(UiMessage("action", action.type + "\n" + action.value))
+                        messages.add(UiMessage("action", "", actionType = action.type, actionValue = action.value, actionStatus = Agente.STATUS_RUNNING))
                         persist()
                         // Memória permanente só com aprovação do usuário, mesmo se o
                         // fato veio de página/terminal: ele vê o fato antes de salvar.
                         val verdict = Agente.execute(app, action)
                         if (verdict == "lembrar-aprovado") {
                             val saved = MemoryVault.remember(app, action.value)
-                            messages.add(UiMessage("tool", if (saved) "Memória salva: ${action.value}"
-                                else "Não salvei: escolha a pasta de memória em Configurações e tente de novo."))
+                            finishActionCard(
+                                if (saved) Agente.STATUS_SUCCESS else Agente.STATUS_ERROR,
+                                if (saved) "Memória salva: ${action.value}"
+                                else "Não salvei: escolha a pasta de memória em Configurações e tente de novo.")
                         } else {
                             refusedActions.add(action.type + ":" + action.value)
-                            messages.add(UiMessage("tool", verdict))
+                            finishActionCard(Agente.STATUS_DENIED, verdict)
                         }
                     } else {
                         external = true
                         if (visibleReply.isNotBlank())
                             messages.add(UiMessage("assistant", visibleReply))
                         // Card recolhido nasce ANTES de executar.
-                        messages.add(UiMessage("action", action.type + "\n" + action.value))
+                        messages.add(UiMessage("action", "", actionType = action.type, actionValue = action.value, actionStatus = Agente.STATUS_RUNNING))
                         persist()
                         Agente.status.value = Agente.actionLabel(action.type, running = true) + "..." 
                         val result = Agente.execute(app, action)
-                        if (result.contains("recusou", ignoreCase = true)) {
-                            refusedActions.add(action.type + ":" + action.value)
-                        }
-                        messages.add(UiMessage("tool", result))
+                        val denied = result.contains("recusou", ignoreCase = true)
+                        if (denied) refusedActions.add(action.type + ":" + action.value)
+                        finishActionCard(
+                            when {
+                                denied -> Agente.STATUS_DENIED
+                                result.startsWith("Falha") || result.startsWith("Comando BLOQUEADO") ||
+                                    result.startsWith("Só abro") || result.startsWith("Não abro") ||
+                                    result.startsWith("Endereço inválido") ||
+                                    result.contains("demorou demais") -> Agente.STATUS_ERROR
+                                else -> Agente.STATUS_SUCCESS
+                            }, result)
                     }
                     persist()
                 }
@@ -774,7 +817,7 @@ private fun GuerreiroApp() {
                                 AgentStore.saveCurrentId(context, 0L)
                                 val latest = sessions.firstOrNull { it.agentId == 0L }
                                 currentId = latest?.id ?: newId()
-                                latest?.messages?.forEach { messages.add(loadedMessage(it.role, it.text, SessionImages.uriFor(context, it.image))) }
+                                latest?.messages?.forEach { messages.add(loadedMessage(it, SessionImages.uriFor(context, it.image))) }
                                 screen = "chat"
                             }
                         }
@@ -1004,7 +1047,7 @@ private fun GuerreiroApp() {
                                 ContextManager.estimate(MemoryVault.memoryText(context))
                             }
                             val contextTokens = ContextManager.estimateAll(
-                                messages.map { it.text } + currentAgent.instruction + Agente.PROMPT
+                                messages.map { it.text + (it.actionResult ?: "") } + currentAgent.instruction + Agente.PROMPT
                             ) + memoryTokens + messages.count { it.imageUri != null } * 1000
                             var showContext by remember { mutableStateOf(false) }
                             val dotColor = when (ContextManager.level(contextTokens)) {
@@ -1349,20 +1392,23 @@ private fun MessageBubble(message: UiMessage) {
             // legado no histórico. O comando cru nunca aparece; expandir
             // mostra só o valor (URL/comando/fato).
             val shownAction = when (message.role) {
-                "action" -> Action(
-                    message.text.substringBefore("\n"),
-                    message.text.substringAfter("\n", ""))
+                "action" -> Action(message.actionType ?: "navegar", message.actionValue ?: "")
                 "assistant" -> Agente.displayAction(display)
                 else -> null
             }
             if (shownAction != null) {
                 var showAction by remember(message.text) { mutableStateOf(false) }
                 TextButton(onClick = { showAction = !showAction }) {
-                    Text(Agente.actionLabel(shownAction.type) + " " +
+                    Text(Agente.actionLabel(shownAction.type,
+                        running = message.actionStatus == Agente.STATUS_RUNNING) + " " +
                         if (showAction) "▲" else "▼", color = TextMuted, fontSize = 12.sp)
                 }
                 if (showAction) {
                     Text(shownAction.value, color = TextMuted, fontSize = 12.sp, lineHeight = 18.sp)
+                    message.actionResult?.let { result ->
+                        Spacer(Modifier.height(6.dp))
+                        Text(result, color = TextMuted, fontSize = 12.sp, lineHeight = 18.sp)
+                    }
                 }
                 display = if (message.role == "action") "" else Agente.visibleText(display)
             }
