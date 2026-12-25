@@ -49,6 +49,23 @@ object OpenRouterClient {
     }
 
     private fun request(apiKey: String, body: JSONObject, url: String = CHAT_URL): String {
+        var lastError: Exception? = null
+        repeat(3) { attempt ->
+            try {
+                return requestOnce(apiKey, body, url)
+            } catch (e: IllegalStateException) {
+                lastError = e
+                val msg = e.message.orEmpty()
+                val retryable = msg.contains("503") || msg.contains("429") ||
+                    msg.contains("Limite de solicitações")
+                if (!retryable || attempt == 2) throw e
+                Thread.sleep(2000L * (attempt + 1))
+            }
+        }
+        throw lastError ?: IllegalStateException("Falha ao falar com o provedor.")
+    }
+
+    private fun requestOnce(apiKey: String, body: JSONObject, url: String): String {
         val connection = (URL(url).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             connectTimeout = 20_000
@@ -74,7 +91,8 @@ object OpenRouterClient {
                     when (code) {
                         401 -> "Chave do provedor inválida ou sem autorização. Confira a chave nas Configurações."
                         402 -> "O provedor recusou a solicitação por saldo ou limite da conta."
-                        429 -> "Limite de solicitações atingido. Tente novamente mais tarde."
+                        429 -> "Limite de solicitações atingido (429). Tente novamente mais tarde."
+                        503 -> "O provedor está sobrecarregado agora (503). Tente de novo em alguns segundos ou troque o modelo na setinha do topo."
                         else -> "O provedor retornou erro HTTP $code${if (detail.isNotBlank()) ": $detail" else "."}"
                     }
                 )
