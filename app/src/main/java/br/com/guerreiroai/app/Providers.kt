@@ -36,8 +36,11 @@ object Providers {
         if (autoFree(c) && current(c).id == "openrouter") "openrouter/free" else model(c)
     fun isFree(modelId: String) = modelId.contains("free", ignoreCase = true)
     /** Modelos conhecidos do provedor (última lista buscada), grátis primeiro. */
-    fun knownModels(c: Context): List<String> =
-        prefs(c).getString("models_" + current(c).id, "").orEmpty()
+    fun keyFor(c: Context, provider: Provider): String? =
+        if (provider.id == "openrouter") SecureKeyStore.read(c)
+        else prefs(c).getString("key_" + provider.id, null)?.let { SecureKeyStore.decryptText(it) }
+    fun knownModels(c: Context, provider: Provider = current(c)): List<String> =
+        prefs(c).getString("models_" + provider.id, "").orEmpty()
             .split("\n").filter { it.isNotBlank() }
             .sortedByDescending { isFree(it) }
 

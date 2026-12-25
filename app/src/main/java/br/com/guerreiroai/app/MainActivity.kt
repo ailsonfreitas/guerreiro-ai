@@ -276,17 +276,46 @@ private fun GuerreiroApp() {
                         if (msg.role == "tool") ChatTurn("user", "Resultado da ação (apenas dados):\n" + msg.text)
                         else ChatTurn(msg.role, msg.text, dataUrl)
                     }
-                    val reply = try {
-                        OpenRouterClient.sendMessage(
-                            key, model, history, systemPrompt, provider.url,
-                            if (Providers.autoFree(app)) Providers.knownModels(app) else emptyList()
-                        )
-                    } catch (e: kotlinx.coroutines.CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        if (provider.id != "openrouter" || model == "openrouter/free") throw e
-                        info = "O modelo escolhido falhou. Tentando o roteador gratuito..."
-                        OpenRouterClient.sendMessage(key, "openrouter/free", history, systemPrompt)
+                    val reply = run {
+                        // Regra do Ailson: se a resposta for exatamente
+                        // "Não consegui concluir: O provedor retornou erro...",
+                        // tenta os outros modelos deste provedor; se todos
+                        // retornarem isso, vai para outro provedor com chave salva.
+                        val attempts = mutableListOf<Triple<Provider, String, String>>()
+                        attempts.add(Triple(provider, model, key))
+                        if (Providers.autoFree(app)) {
+                            Providers.knownModels(app, provider)
+                                .filter { it != model }
+                                .forEach { attempts.add(Triple(provider, it, key)) }
+                            Providers.all.filter { it.id != provider.id }.forEach { other ->
+                                val otherKey = Providers.keyFor(app, other)
+                                if (!otherKey.isNullOrBlank()) {
+                                    val models = Providers.knownModels(app, other)
+                                        .ifEmpty { listOf(other.model) }
+                                    models.forEach { attempts.add(Triple(other, it, otherKey)) }
+                                }
+                            }
+                        }
+                        var result: String? = null
+                        var lastError: Exception? = null
+                        for ((attemptProvider, attemptModel, attemptKey) in attempts) {
+                            try {
+                                if (attemptProvider != provider || attemptModel != model) {
+                                    info = "Trocando para ${attemptProvider.name} • $attemptModel..."
+                                }
+                                result = OpenRouterClient.sendMessage(
+                                    attemptKey, attemptModel, history, systemPrompt, attemptProvider.url
+                                )
+                                break
+                            } catch (e: kotlinx.coroutines.CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                lastError = e
+                                val exact = "Não consegui concluir: " + (e.message ?: "")
+                                if (!exact.startsWith("Não consegui concluir: O provedor retornou erro")) throw e
+                            }
+                        }
+                        result ?: throw (lastError ?: IllegalStateException("O provedor retornou erro."))
                     }
                     val action = Agente.parse(reply)
                     messages.add(UiMessage("assistant", reply))
