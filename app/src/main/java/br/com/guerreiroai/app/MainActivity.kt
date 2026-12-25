@@ -1,0 +1,556 @@
+package br.com.guerreiroai.app
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Divider
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.NavigationDrawerItem
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
+
+private val Bg = Color(0xFF050806)
+private val Panel = Color(0xFF0C1510)
+private val Panel2 = Color(0xFF111D15)
+private val Neon = Color(0xFF65FF83)
+private val NeonDim = Color(0xFF2EA84C)
+private val TextMain = Color(0xFFEAF5ED)
+private val TextMuted = Color(0xFF8FA397)
+private val Border = Color(0xFF1C3C28)
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        window.statusBarColor = android.graphics.Color.rgb(5, 8, 6)
+        window.navigationBarColor = android.graphics.Color.rgb(5, 8, 6)
+        setContent { GuerreiroApp() }
+    }
+}
+
+private data class UiMessage(val role: String, val text: String)
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun GuerreiroApp() {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = rememberCoroutineScope()
+    val drawerState = androidx.compose.material3.rememberDrawerState(androidx.compose.material3.DrawerValue.Closed)
+    var screen by rememberSaveable { mutableStateOf("chat") }
+    var input by rememberSaveable { mutableStateOf("") }
+    var busy by rememberSaveable { mutableStateOf(false) }
+    var info by remember { mutableStateOf("") }
+    var apiKeyPresent by remember { mutableStateOf(SecureKeyStore.exists(context)) }
+    var autoModel by rememberSaveable { mutableStateOf(true) }
+    var manualModel by rememberSaveable { mutableStateOf("openrouter/free") }
+    val messages = remember { mutableStateListOf<UiMessage>() }
+
+    MaterialTheme {
+        ModalNavigationDrawer(
+            drawerState = drawerState,
+            drawerContent = {
+                Column(
+                    Modifier.fillMaxSize().background(Panel).padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Emblem(48)
+                        Spacer(Modifier.width(12.dp))
+                        Column {
+                            Text("GUERREIRO AI", color = Neon, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
+                            Text("Seu agente pessoal", color = TextMuted, fontSize = 12.sp)
+                        }
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    Button(
+                        onClick = { messages.clear(); screen = "chat"; scope.launch { drawerState.close() }; info = "Nova conversa iniciada." },
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = ButtonDefaults.buttonColors(containerColor = Neon, contentColor = Bg)
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Nova conversa", fontWeight = FontWeight.Bold)
+                    }
+                    NavigationDrawerItem(
+                        label = { Text("Chat", color = TextMain) },
+                        selected = screen == "chat",
+                        onClick = { screen = "chat"; scope.launch { drawerState.close() } }
+                    )
+                    NavigationDrawerItem(
+                        label = { Text("Configurações", color = TextMain) },
+                        icon = { Icon(Icons.Default.Settings, contentDescription = null, tint = Neon) },
+                        selected = screen == "settings",
+                        onClick = { screen = "settings"; scope.launch { drawerState.close() } }
+                    )
+                    Divider(color = Border)
+                    Text("CONVERSAS", color = TextMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp)
+                    Text("Conversa atual", color = TextMain, modifier = Modifier.fillMaxWidth().background(Panel2, RoundedCornerShape(10.dp)).padding(12.dp))
+                    Spacer(Modifier.weight(1f))
+                    Text("Versão inicial 0.1.0", color = TextMuted, fontSize = 11.sp)
+                }
+            },
+            gesturesEnabled = true
+        ) {
+            Scaffold(
+                containerColor = Bg,
+                contentWindowInsets = WindowInsets(0, 0, 0, 0),
+                topBar = {
+                    TopAppBar(
+                        title = {
+                            Column {
+                                Text("GUERREIRO AI", color = TextMain, fontSize = 16.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp)
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Box(Modifier.size(6.dp).background(Neon, CircleShape))
+                                    Spacer(Modifier.width(5.dp))
+                                    Text(if (apiKeyPresent) "OpenRouter configurável" else "Configure sua chave para conectar", color = TextMuted, fontSize = 10.sp)
+                                }
+                            }
+                        },
+                        navigationIcon = {
+                            IconButton(onClick = { scope.launch { drawerState.open() } }) {
+                                Icon(Icons.Default.Menu, contentDescription = "Abrir menu", tint = Neon)
+                            }
+                        },
+                        actions = {
+                            IconButton(onClick = { screen = "settings" }) {
+                                Icon(Icons.Default.Settings, contentDescription = "Configurações", tint = TextMuted)
+                            }
+                        },
+                        colors = TopAppBarDefaults.topAppBarColors(containerColor = Bg)
+                    )
+                },
+                bottomBar = {
+                    if (screen == "chat") {
+                        ChatComposer(
+                            value = input,
+                            onValueChange = { input = it },
+                            enabled = !busy,
+                            onSend = {
+                                val text = input.trim()
+                                if (text.isNotEmpty() && !busy) {
+                                    input = ""
+                                    messages.add(UiMessage("user", text))
+                                    val key = SecureKeyStore.read(context)
+                                    if (key.isNullOrBlank()) {
+                                        messages.add(UiMessage("assistant", "Antes de conversar, abra Configurações e salve sua chave OpenRouter."))
+                                    } else {
+                                        busy = true
+                                        val model = if (autoModel) "openrouter/free" else manualModel.trim().ifBlank { "openrouter/free" }
+                                        val history = messages.map { ChatTurn(it.role, it.text) }
+                                        scope.launch {
+                                            try {
+                                                val reply = try {
+                                                    OpenRouterClient.sendMessage(key, model, history)
+                                                } catch (firstError: Exception) {
+                                                    if (!autoModel && model != "openrouter/free") {
+                                                        info = "O modelo escolhido falhou. Tentando o roteador gratuito..."
+                                                        OpenRouterClient.sendMessage(key, "openrouter/free", history)
+                                                    } else throw firstError
+                                                }
+                                                messages.add(UiMessage("assistant", reply))
+                                            } catch (e: Exception) {
+                                                messages.add(UiMessage("assistant", "Não consegui concluir a solicitação: ${e.message ?: "erro de conexão"}"))
+                                            } finally {
+                                                busy = false
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        )
+                    }
+                }
+            ) { padding ->
+                when (screen) {
+                    "settings" -> SettingsScreen(
+                        modifier = Modifier.padding(padding),
+                        onKeyStateChanged = { apiKeyPresent = it },
+                        autoModel = autoModel,
+                        onAutoModelChange = { autoModel = it },
+                        manualModel = manualModel,
+                        onManualModelChange = { manualModel = it },
+                        onOpenTerminal = { screen = "terminal" }
+                    )
+                    "terminal" -> TerminalPlaceholder(Modifier.padding(padding), onBack = { screen = "settings" })
+                    else -> ChatScreen(
+                        modifier = Modifier.padding(padding),
+                        messages = messages,
+                        busy = busy,
+                        info = info,
+                        onInfoDismiss = { info = "" },
+                        onOpenSettings = { screen = "settings" }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Emblem(size: Int) {
+    Box(
+        Modifier.size(size.dp)
+            .background(Brush.linearGradient(listOf(Color(0xFF143D20), Color(0xFF07100A))), CircleShape)
+            .border(1.dp, NeonDim, CircleShape),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(Icons.Default.Bolt, contentDescription = null, tint = Neon, modifier = Modifier.size((size * 0.55).dp))
+    }
+}
+
+@Composable
+private fun ChatScreen(
+    modifier: Modifier,
+    messages: List<UiMessage>,
+    busy: Boolean,
+    info: String,
+    onInfoDismiss: () -> Unit,
+    onOpenSettings: () -> Unit
+) {
+    Column(modifier.fillMaxSize().background(Bg)) {
+        AnimatedVisibility(visible = info.isNotBlank(), enter = fadeIn(), exit = fadeOut()) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)
+                    .background(Panel2, RoundedCornerShape(10.dp)).padding(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(info, color = TextMuted, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                IconButton(onClick = onInfoDismiss, modifier = Modifier.size(24.dp)) {
+                    Icon(Icons.Default.Close, contentDescription = "Fechar", tint = TextMuted, modifier = Modifier.size(16.dp))
+                }
+            }
+        }
+        if (messages.isEmpty()) {
+            Column(
+                Modifier.fillMaxSize().padding(horizontal = 28.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                Emblem(92)
+                Spacer(Modifier.height(24.dp))
+                Text("O que vamos construir hoje?", color = TextMain, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    "Sou o Guerreiro. Conte seu objetivo e vamos trabalhar nele juntos.",
+                    color = TextMuted, fontSize = 14.sp, lineHeight = 21.sp
+                )
+                Spacer(Modifier.height(22.dp))
+                OutlinedButton(onClick = onOpenSettings, border = androidx.compose.foundation.BorderStroke(1.dp, Border)) {
+                    Icon(Icons.Default.Bolt, contentDescription = null, tint = Neon)
+                    Spacer(Modifier.width(7.dp))
+                    Text("Configurar conexão", color = Neon)
+                }
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 14.dp),
+                reverseLayout = false,
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                items(messages) { message ->
+                    MessageBubble(message)
+                }
+                if (busy) {
+                    item {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 6.dp)) {
+                            Emblem(26)
+                            Spacer(Modifier.width(10.dp))
+                            Text("Guerreiro está trabalhando...", color = Neon, fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MessageBubble(message: UiMessage) {
+    val user = message.role == "user"
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = if (user) Arrangement.End else Arrangement.Start) {
+        if (!user) {
+            Emblem(28)
+            Spacer(Modifier.width(8.dp))
+        }
+        Column(
+            Modifier.widthIn(max = 300.dp)
+                .background(if (user) Color(0xFF14281A) else Panel, RoundedCornerShape(16.dp))
+                .border(1.dp, if (user) Color(0xFF245C34) else Border, RoundedCornerShape(16.dp))
+                .padding(13.dp)
+        ) {
+            Text(if (user) "Você" else "GUERREIRO", color = if (user) Neon else TextMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(5.dp))
+            Text(message.text, color = TextMain, fontSize = 14.sp, lineHeight = 21.sp)
+        }
+    }
+}
+
+@Composable
+private fun ChatComposer(value: String, onValueChange: (String) -> Unit, enabled: Boolean, onSend: () -> Unit) {
+    Column(
+        Modifier.fillMaxWidth().background(Bg)
+            .padding(horizontal = 12.dp, vertical = 10.dp)
+
+    ) {
+        Row(
+            Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(22.dp))
+                .border(1.dp, Border, RoundedCornerShape(22.dp)).padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            BasicTextField(
+                value = value,
+                onValueChange = onValueChange,
+                modifier = Modifier.weight(1f).padding(vertical = 8.dp),
+                enabled = enabled,
+                textStyle = TextStyle(color = TextMain, fontSize = 14.sp, lineHeight = 20.sp),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
+                decorationBox = { inner ->
+                    Box {
+                        if (value.isEmpty()) Text("Fale com o Guerreiro...", color = TextMuted, fontSize = 14.sp)
+                        inner()
+                    }
+                }
+            )
+            IconButton(
+                onClick = onSend,
+                enabled = enabled && value.isNotBlank(),
+                modifier = Modifier.size(42.dp).background(if (enabled && value.isNotBlank()) Neon else Color(0xFF26352A), CircleShape)
+            ) {
+                Icon(Icons.Default.ArrowUpward, contentDescription = "Enviar", tint = if (enabled && value.isNotBlank()) Bg else TextMuted)
+            }
+        }
+        Text("As respostas dependem do modelo conectado.", color = TextMuted, fontSize = 10.sp, modifier = Modifier.padding(start = 8.dp, top = 6.dp))
+    }
+}
+
+@Composable
+private fun SettingsScreen(
+    modifier: Modifier,
+    onKeyStateChanged: (Boolean) -> Unit,
+    autoModel: Boolean,
+    onAutoModelChange: (Boolean) -> Unit,
+    manualModel: String,
+    onManualModelChange: (String) -> Unit,
+    onOpenTerminal: () -> Unit
+) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = rememberCoroutineScope()
+    var keyText by remember { mutableStateOf("") }
+    var showKey by remember { mutableStateOf(false) }
+    var saved by remember { mutableStateOf(SecureKeyStore.exists(context)) }
+    var status by remember { mutableStateOf("") }
+    var testing by remember { mutableStateOf(false) }
+
+    LazyColumn(modifier.fillMaxSize().background(Bg).padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        item {
+            Text("Configurações", color = TextMain, fontSize = 23.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 10.dp))
+            Text("Conexão e comportamento do Guerreiro", color = TextMuted, fontSize = 13.sp)
+        }
+        item {
+            SettingsCard(title = "OpenRouter", subtitle = "Sua chave é guardada neste aparelho usando o Android Keystore.") {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(7.dp).background(if (saved) Neon else TextMuted, CircleShape))
+                    Spacer(Modifier.width(8.dp))
+                    Text(if (saved) "Chave salva neste celular" else "Nenhuma chave salva", color = if (saved) Neon else TextMuted, fontSize = 12.sp)
+                }
+                Spacer(Modifier.height(10.dp))
+                BasicTextField(
+                    value = keyText,
+                    onValueChange = { keyText = it },
+                    modifier = Modifier.fillMaxWidth().background(Bg, RoundedCornerShape(10.dp)).border(1.dp, Border, RoundedCornerShape(10.dp)).padding(13.dp),
+                    textStyle = TextStyle(color = TextMain, fontSize = 13.sp),
+                    singleLine = true,
+                    visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
+                    decorationBox = { inner ->
+                        Box {
+                            if (keyText.isEmpty()) Text(if (saved) "Cole uma nova chave para substituir" else "sk-or-v1-...", color = TextMuted, fontSize = 13.sp)
+                            inner()
+                        }
+                    }
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = { showKey = !showKey }) {
+                        Icon(if (showKey) Icons.Default.VisibilityOff else Icons.Default.Visibility, contentDescription = null, tint = TextMuted)
+                        Spacer(Modifier.width(5.dp))
+                        Text(if (showKey) "Ocultar" else "Mostrar", color = TextMuted)
+                    }
+                    Spacer(Modifier.weight(1f))
+                    OutlinedButton(onClick = {
+                        SecureKeyStore.delete(context); keyText = ""; saved = false; onKeyStateChanged(false); status = "Chave removida deste aparelho."
+                    }) {
+                        Icon(Icons.Default.DeleteOutline, contentDescription = null, tint = TextMuted)
+                        Text(" Remover", color = TextMuted)
+                    }
+                }
+                Button(
+                    onClick = {
+                        try {
+                            SecureKeyStore.save(context, keyText)
+                            keyText = ""
+                            saved = true
+                            onKeyStateChanged(true)
+                            status = "Chave criptografada e salva neste celular."
+                        } catch (e: Exception) { status = e.message ?: "Não foi possível salvar a chave." }
+                    },
+                    enabled = keyText.isNotBlank(),
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.buttonColors(containerColor = Neon, contentColor = Bg)
+                ) { Text("Salvar chave", fontWeight = FontWeight.Bold) }
+                OutlinedButton(
+                    onClick = {
+                        val key = SecureKeyStore.read(context)
+                        if (key.isNullOrBlank()) status = "Salve a chave antes de testar."
+                        else {
+                            testing = true; status = "Testando conexão..."
+                            scope.launch {
+                                try {
+                                    val result = OpenRouterClient.testConnection(key)
+                                    status = "Conexão funcionando. Resposta: $result"
+                                } catch (e: Exception) {
+                                    status = e.message ?: "Falha ao testar a conexão."
+                                } finally { testing = false }
+                            }
+                        }
+                    },
+                    enabled = saved && !testing,
+                    modifier = Modifier.fillMaxWidth(),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, Border)
+                ) {
+                    Icon(Icons.Default.CheckCircle, contentDescription = null, tint = Neon)
+                    Spacer(Modifier.width(8.dp))
+                    Text(if (testing) "Testando..." else "Testar conexão", color = Neon)
+                }
+                if (status.isNotBlank()) Text(status, color = TextMuted, fontSize = 12.sp, lineHeight = 18.sp)
+                Text("A chave não é sincronizada com o outro celular nesta versão inicial. Não compartilhe o APK com sua chave salva.", color = Color(0xFFFFC878), fontSize = 11.sp, lineHeight = 16.sp)
+            }
+        }
+        item {
+            SettingsCard(title = "Modelos", subtitle = "Você pode deixar o Guerreiro escolher um modelo gratuito ou informar um modelo manual.") {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    androidx.compose.material3.Switch(checked = autoModel, onCheckedChange = onAutoModelChange)
+                    Spacer(Modifier.width(10.dp))
+                    Column {
+                        Text("Escolha automática", color = TextMain, fontWeight = FontWeight.Medium)
+                        Text("Usa openrouter/free", color = TextMuted, fontSize = 11.sp)
+                    }
+                }
+                if (!autoModel) {
+                    Spacer(Modifier.height(8.dp))
+                    Text("Identificador do modelo", color = TextMuted, fontSize = 12.sp)
+                    BasicTextField(
+                        value = manualModel,
+                        onValueChange = onManualModelChange,
+                        modifier = Modifier.fillMaxWidth().background(Bg, RoundedCornerShape(10.dp)).border(1.dp, Border, RoundedCornerShape(10.dp)).padding(12.dp),
+                        textStyle = TextStyle(color = TextMain, fontSize = 13.sp),
+                        singleLine = true
+                    )
+                }
+            }
+        }
+        item {
+            SettingsCard(title = "Agente e ferramentas", subtitle = "A base atual está começando pelo chat online. Ferramentas de pesquisa, arquivos, execução e agentes especializados serão adicionadas em etapas.") {
+                Text("Terminal", color = TextMain, fontWeight = FontWeight.SemiBold)
+                Text("O terminal ficará escondido aqui e só será liberado quando o ambiente isolado estiver pronto.", color = TextMuted, fontSize = 12.sp, lineHeight = 18.sp)
+                OutlinedButton(onClick = onOpenTerminal, enabled = false, modifier = Modifier.fillMaxWidth(), border = androidx.compose.foundation.BorderStroke(1.dp, Border)) {
+                    Text("Terminal — em desenvolvimento", color = TextMuted)
+                }
+            }
+        }
+        item {
+            Text("Memória permanente, login Google, sincronização na nuvem, resumo automático de contexto e envio de arquivos ainda não estão implementados nesta base.", color = TextMuted, fontSize = 11.sp, lineHeight = 17.sp, modifier = Modifier.padding(bottom = 22.dp))
+        }
+    }
+}
+
+@Composable
+private fun SettingsCard(title: String, subtitle: String, content: @Composable () -> Unit) {
+    Column(
+        Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(16.dp)).border(1.dp, Border, RoundedCornerShape(16.dp)).padding(15.dp),
+        verticalArrangement = Arrangement.spacedBy(7.dp)
+    ) {
+        Text(title, color = Neon, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+        Text(subtitle, color = TextMuted, fontSize = 11.sp, lineHeight = 16.sp)
+        Spacer(Modifier.height(3.dp))
+        content()
+    }
+}
+
+@Composable
+private fun TerminalPlaceholder(modifier: Modifier, onBack: () -> Unit) {
+    Column(modifier.fillMaxSize().background(Bg).padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text("Terminal", color = TextMain, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+        Text("O terminal ainda não está disponível. Ele será implementado como um ambiente isolado do aplicativo, sem depender do Termux.", color = TextMuted, fontSize = 14.sp, lineHeight = 21.sp)
+        OutlinedButton(onClick = onBack) { Text("Voltar às Configurações", color = Neon) }
+    }
+}
