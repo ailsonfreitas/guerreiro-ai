@@ -12,8 +12,8 @@ android {
         applicationId = "br.com.guerreiroai.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 33
-        versionName = "1.0.5"
+        versionCode = 34
+        versionName = "1.0.6"
     }
 
     buildFeatures {

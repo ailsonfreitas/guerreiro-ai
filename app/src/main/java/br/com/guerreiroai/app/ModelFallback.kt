@@ -25,7 +25,7 @@ object ModelFallback {
     /** Cadeia curada por provedor: só modelos de CHAT, grátis/free-tier primeiro. */
     private val chains = mapOf(
         "openrouter" to listOf("openrouter/free"),
-        "gemini" to listOf("gemini-flash-latest", "gemini-2.5-flash", "gemini-2.5-flash-lite"),
+        "gemini" to listOf("gemini-flash-latest"),
         "groq" to listOf("openai/gpt-oss-20b", "llama-3.3-70b-versatile", "llama-3.1-8b-instant"),
         "nvidia" to listOf("google/gemma-3-12b-it", "meta/llama-3.1-8b-instruct"),
         "sambanova" to listOf("gpt-oss-120b", "Meta-Llama-3.3-70B-Instruct"),
@@ -55,9 +55,15 @@ object ModelFallback {
      */
     fun chain(provider: Provider, known: List<String>): List<String> {
         val curated = chains[provider.id] ?: listOf(provider.model)
-        val extra = if (provider.id == "openrouter") {
-            known.filter { Providers.isFree(it) && isChatModel(it) }.take(3)
-        } else emptyList()
+        val extra = when (provider.id) {
+            "openrouter" -> known.filter { Providers.isFree(it) && isChatModel(it) }.take(3)
+            // Gemini: os nomes válidos vêm da lista da própria chave
+            // (com prefixo models/), nunca de nome chutado no código.
+            "gemini" -> known.filter {
+                isChatModel(it) && (it.contains("flash", true) || it.contains("lite", true))
+            }.take(3)
+            else -> emptyList()
+        }
         return (curated + extra).filter { isChatModel(it) }.distinct()
     }
 
