@@ -275,11 +275,22 @@ private fun GuerreiroApp() {
                         val transcript = old.joinToString("\n\n") {
                             (if (it.role == "user") "Usuário: " else "Guerreiro: ") + it.text
                         }
-                        val summary = OpenRouterClient.sendMessage(
-                            key, model,
-                            listOf(ChatTurn("user", transcript)),
-                            ContextManager.SUMMARY_PROMPT, provider.url
-                        )
+                        var summary: String? = null
+                        var summaryError: Exception? = null
+                        val summaryModels = (listOf(model) + Providers.knownModels(app, provider)).distinct()
+                        for (summaryModel in summaryModels) {
+                            try {
+                                summary = OpenRouterClient.sendMessage(
+                                    key, summaryModel,
+                                    listOf(ChatTurn("user", transcript)),
+                                    ContextManager.SUMMARY_PROMPT, provider.url
+                                )
+                                break
+                            } catch (e: Exception) {
+                                summaryError = e
+                            }
+                        }
+                        if (summary == null) throw (summaryError ?: IllegalStateException("Falha ao resumir."))
                         val recent = messages.takeLast(ContextManager.KEEP_RECENT)
                         messages.clear()
                         messages.add(
@@ -352,7 +363,10 @@ private fun GuerreiroApp() {
                             } catch (e: Exception) {
                                 lastError = e
                                 val exact = "Não consegui concluir: " + (e.message ?: "")
-                                if (!exact.startsWith("Não consegui concluir: O provedor retornou erro")) throw e
+                                val switchable = exact.startsWith("Não consegui concluir: O provedor retornou erro") ||
+                                    exact.contains("Limite de solicitações atingido") ||
+                                    exact.contains("sobrecarregado")
+                                if (!switchable) throw e
                             }
                         }
                         result ?: throw (lastError ?: IllegalStateException("O provedor retornou erro."))
@@ -481,9 +495,6 @@ private fun GuerreiroApp() {
         if (showBrowser) BrowserDialog({ showBrowser = false }) { url ->
             showBrowser = false
             sendText("Leia e resuma esta página: $url")
-        }
-        if (busy) androidx.compose.ui.window.Popup(alignment = Alignment.TopCenter, offset = androidx.compose.ui.unit.IntOffset(0, 220)) {
-            TextButton({ Agente.job?.cancel() }, Modifier.background(Panel, RoundedCornerShape(20.dp))) { Text("Parar tarefa", color = Neon) }
         }
         pendingDeleteAgent?.let { agent ->
             androidx.compose.material3.AlertDialog(
@@ -766,7 +777,9 @@ private fun GuerreiroApp() {
                                 pendingImage = pendingImage,
                                 onImagePicked = { pendingImage = it },
                                 onRemoveImage = { pendingImage = null },
-                                onSend = { sendText(input) }
+                                onSend = { sendText(input) },
+                                busy = busy,
+                                onStop = { Agente.job?.cancel() }
                             )
                         }
                         BottomNav(screen) { screen = it }
@@ -1034,7 +1047,9 @@ private fun ChatComposer(
     onImagePicked: (Uri) -> Unit,
     onRemoveImage: () -> Unit,
     onSend: () -> Unit,
-    onBrowser: () -> Unit
+    onBrowser: () -> Unit,
+    busy: Boolean = false,
+    onStop: () -> Unit = {}
 ) {
     var showAttachMenu by remember { mutableStateOf(false) }
     val photoPicker = rememberLauncherForActivityResult(
@@ -1111,12 +1126,21 @@ private fun ChatComposer(
                 }
             )
             val canSend = enabled && (value.isNotBlank() || pendingImage != null)
-            IconButton(
-                onClick = onSend,
-                enabled = canSend,
-                modifier = Modifier.size(42.dp).background(if (canSend) Neon else Color(0xFF1A2C47), CircleShape)
-            ) {
-                Icon(Icons.Default.ArrowUpward, contentDescription = "Enviar", tint = if (canSend) Bg else TextMuted)
+            if (busy) {
+                IconButton(
+                    onClick = onStop,
+                    modifier = Modifier.size(42.dp).background(Neon, CircleShape)
+                ) {
+                    Box(Modifier.size(14.dp).background(Bg, RoundedCornerShape(3.dp)))
+                }
+            } else {
+                IconButton(
+                    onClick = onSend,
+                    enabled = canSend,
+                    modifier = Modifier.size(42.dp).background(if (canSend) Neon else Color(0xFF1A2C47), CircleShape)
+                ) {
+                    Icon(Icons.Default.ArrowUpward, contentDescription = "Enviar", tint = if (canSend) Bg else TextMuted)
+                }
             }
         }
         Text("As respostas dependem do modelo conectado.", color = TextMuted, fontSize = 10.sp, modifier = Modifier.padding(start = 8.dp, top = 6.dp))
