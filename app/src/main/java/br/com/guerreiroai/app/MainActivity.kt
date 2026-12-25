@@ -913,8 +913,8 @@ private fun MessageBubble(message: UiMessage) {
                 var showAction by remember { mutableStateOf(false) }
                 val label = when (actionMatch.groupValues[1]) {
                     "navegar" -> "Pesquisando 🔍"
-                    "terminal" -> "Executando no terminal"
-                    else -> "Salvando na memória"
+                    "terminal" -> "Terminal ⏣"
+                    else -> "Memória 🧠"
                 }
                 TextButton(onClick = { showAction = !showAction }) {
                     Text(label + " " + if (showAction) "▲" else "▼", color = TextMuted, fontSize = 12.sp)
