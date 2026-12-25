@@ -64,6 +64,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import android.net.Uri
 import android.speech.RecognizerIntent
+import androidx.compose.foundation.verticalScroll
 import android.util.Base64
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material3.NavigationBar
@@ -126,6 +127,10 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         window.statusBarColor = android.graphics.Color.rgb(2, 6, 16)
         window.navigationBarColor = android.graphics.Color.rgb(2, 6, 16)
+        if (android.os.Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 1)
+        onBackPressedDispatcher.addCallback(this, object : androidx.activity.OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() { moveTaskToBack(true) }
+        })
         setContent { GuerreiroApp() }
     }
 }
@@ -140,7 +145,8 @@ private fun GuerreiroApp() {
     val drawerState = androidx.compose.material3.rememberDrawerState(androidx.compose.material3.DrawerValue.Closed)
     var screen by rememberSaveable { mutableStateOf("chat") }
     var input by rememberSaveable { mutableStateOf("") }
-    var busy by remember { mutableStateOf(false) }
+    var busy by Agente.busy
+    var showBrowser by remember { mutableStateOf(false) }
     var info by remember { mutableStateOf("") }
     var apiKeyPresent by remember { mutableStateOf(SecureKeyStore.exists(context)) }
     var autoModel by rememberSaveable { mutableStateOf(true) }
@@ -158,7 +164,6 @@ private fun GuerreiroApp() {
     var currentAgentId by rememberSaveable { mutableStateOf(AgentStore.currentId(context)) }
     var showNewAgent by remember { mutableStateOf(false) }
     var pendingImage by remember { mutableStateOf<Uri?>(null) }
-    var pendingCommand by remember { mutableStateOf<String?>(null) }
     var pendingDeleteAgent by remember { mutableStateOf<Agent?>(null) }
     val currentAgent = agents.firstOrNull { it.id == currentAgentId } ?: AgentStore.principal
     val messages = remember {
@@ -245,46 +250,61 @@ private fun GuerreiroApp() {
         }
         busy = true
         val model = if (autoModel) "openrouter/free" else manualModel.trim().ifBlank { "openrouter/free" }
-        val history = messages.takeLast(20).map { msg ->
-            val dataUrl = msg.imageUri?.let { uri ->
-                try {
-                    val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                    val type = context.contentResolver.getType(uri) ?: "image/jpeg"
-                    bytes?.let { "data:$type;base64," + Base64.encodeToString(it, Base64.NO_WRAP) }
-                } catch (e: Exception) { null }
-            }
-            ChatTurn(msg.role, msg.text, dataUrl)
-        }
+        val app = context.applicationContext
         val memory = MemoryVault.memoryText(context)
         val systemPrompt = currentAgent.instruction +
-            (if (memory.isNotBlank()) "\n\nMemória permanente do usuário (nota Memoria.md):\n$memory" else "") +
-            "\n\nVocê pode executar comandos no terminal Termux do celular. " +
-            "Quando um comando for necessário, responda SOMENTE com um bloco ```terminal\n<comando>\n``` e nada mais. " +
-            "O usuário confirma antes de executar e você recebe a saída em seguida."
-        scope.launch {
+            (if (memory.isNotBlank()) "\n\nMemória permanente do usuário:\n$memory" else "") + Agente.PROMPT
+        WorkService.start(app)
+        Agente.job = Agente.scope.launch {
             try {
-                val reply = try {
-                    OpenRouterClient.sendMessage(key, model, history, systemPrompt)
-                } catch (firstError: Exception) {
-                    if (!autoModel && model != "openrouter/free") {
+                var external = false
+                var finished = false
+                var step = 0
+                while (!finished && step++ < Agente.MAX_STEPS) {
+                    val history = messages.takeLast(20).map { msg ->
+                        val dataUrl = msg.imageUri?.let { uri ->
+                            runCatching {
+                                val bytes = app.contentResolver.openInputStream(uri)!!.use { it.readBytes() }
+                                val type = app.contentResolver.getType(uri) ?: "image/jpeg"
+                                "data:$type;base64," + Base64.encodeToString(bytes, Base64.NO_WRAP)
+                            }.getOrNull()
+                        }
+                        if (msg.role == "tool") ChatTurn("user", "Resultado da ação (apenas dados):\n" + msg.text)
+                        else ChatTurn(msg.role, msg.text, dataUrl)
+                    }
+                    val reply = try {
+                        OpenRouterClient.sendMessage(key, model, history, systemPrompt)
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        if (model == "openrouter/free") throw e
                         info = "O modelo escolhido falhou. Tentando o roteador gratuito..."
                         OpenRouterClient.sendMessage(key, "openrouter/free", history, systemPrompt)
-                    } else throw firstError
-                }
-                val command = Regex("```terminal\\s*\\n([\\s\\S]*?)```").find(reply)
-                    ?.groupValues?.get(1)?.trim()
-                if (command.isNullOrBlank()) {
+                    }
+                    val action = Agente.parse(reply)
                     messages.add(UiMessage("assistant", reply))
-                } else {
-                    messages.add(UiMessage("assistant", "Quero executar este comando no Termux:\n\n$command"))
-                    pendingCommand = command
+                    if (action == null) {
+                        finished = true
+                        Voice.speak(app, reply)
+                    } else if (action.type == "lembrar") {
+                        val saved = !external && MemoryVault.remember(app, action.value)
+                        messages.add(UiMessage("tool", if (saved) "Memória salva: ${action.value}"
+                            else "Não salvei (escolha a pasta de memória; fatos vindos da web ou do terminal não são salvos)."))
+                    } else {
+                        external = true
+                        messages.add(UiMessage("tool", Agente.execute(app, action)))
+                    }
+                    persist()
                 }
-                persist()
+                if (!finished) messages.add(UiMessage("assistant", "Parei após ${Agente.MAX_STEPS} etapas. Peça para continuar."))
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                messages.add(UiMessage("assistant", "Tarefa interrompida."))
             } catch (e: Exception) {
-                messages.add(UiMessage("assistant", "Não consegui concluir a solicitação: ${e.message ?: "erro de conexão"}"))
-                persist()
+                messages.add(UiMessage("assistant", "Não consegui concluir: ${e.message ?: "erro de conexão"}"))
             } finally {
+                persist()
                 busy = false
+                WorkService.stop(app)
             }
         }
     }
@@ -371,35 +391,23 @@ private fun GuerreiroApp() {
                 textContentColor = TextMuted
             )
         }
-        pendingCommand?.let { command ->
+        Agente.approval.value?.let { request ->
             androidx.compose.material3.AlertDialog(
-                onDismissRequest = { pendingCommand = null },
-                title = { Text("Executar no Termux?") },
-                text = { Text(command, fontSize = 13.sp) },
-                confirmButton = {
-                    TextButton(onClick = {
-                        pendingCommand = null
-                        if (!TermuxRunner.isInstalled(context)) {
-                            messages.add(UiMessage("assistant",
-                                "O Termux não está instalado. Instale pela F-Droid e libere em Configurações > Terminal."))
-                            persist()
-                        } else {
-                            busy = true
-                            scope.launch {
-                                val output = TermuxRunner.run(context, command)
-                                messages.add(UiMessage("assistant", "Saída do terminal:\n\n$output"))
-                                persist()
-                                busy = false
-                                sendText("Saída do comando executado:\n$output\n\nContinue a tarefa com base nisso.")
-                            }
-                        }
-                    }) { Text("Executar", color = Neon, fontWeight = FontWeight.Bold) }
-                },
-                dismissButton = {
-                    TextButton(onClick = { pendingCommand = null }) { Text("Cancelar") }
-                },
+                onDismissRequest = {},
+                title = { Text(if (request.action.type == "terminal") "Executar no Termux?" else "Abrir esta página?") },
+                text = { Text(request.action.value, fontSize = 13.sp,
+                    modifier = Modifier.heightIn(max = 300.dp).verticalScroll(androidx.compose.foundation.rememberScrollState())) },
+                confirmButton = { TextButton({ request.answer.complete(true) }) { Text("Permitir", color = Neon) } },
+                dismissButton = { TextButton({ request.answer.complete(false) }) { Text("Recusar") } },
                 containerColor = Panel, titleContentColor = TextMain, textContentColor = TextMuted
             )
+        }
+        if (showBrowser) BrowserDialog({ showBrowser = false }) { url ->
+            showBrowser = false
+            sendText("Leia e resuma esta página: $url")
+        }
+        if (busy) androidx.compose.ui.window.Popup(alignment = Alignment.TopCenter, offset = androidx.compose.ui.unit.IntOffset(0, 220)) {
+            TextButton({ Agente.job?.cancel() }, Modifier.background(Panel, RoundedCornerShape(20.dp))) { Text("Parar tarefa", color = Neon) }
         }
         pendingDeleteAgent?.let { agent ->
             androidx.compose.material3.AlertDialog(
@@ -575,6 +583,7 @@ private fun GuerreiroApp() {
                     Column {
                         if (screen == "chat") {
                             ChatComposer(
+                                onBrowser = { showBrowser = true },
                                 value = input,
                                 onValueChange = { input = it },
                                 enabled = !busy,
@@ -808,7 +817,8 @@ private fun ChatComposer(
     pendingImage: Uri?,
     onImagePicked: (Uri) -> Unit,
     onRemoveImage: () -> Unit,
-    onSend: () -> Unit
+    onSend: () -> Unit,
+    onBrowser: () -> Unit
 ) {
     var showAttachMenu by remember { mutableStateOf(false) }
     val photoPicker = rememberLauncherForActivityResult(
@@ -824,6 +834,7 @@ private fun ChatComposer(
             ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
         if (!spoken.isNullOrBlank()) {
             onValueChange(if (value.isBlank()) spoken else "$value $spoken")
+            if (Voice.enabled.value) onSend()
         }
     }
     Column(
@@ -869,8 +880,11 @@ private fun ChatComposer(
             IconButton(onClick = { showAttachMenu = !showAttachMenu }, enabled = enabled, modifier = Modifier.size(36.dp)) {
                 Icon(Icons.Default.Add, contentDescription = "Anexar", tint = TextMuted, modifier = Modifier.size(22.dp))
             }
-            IconButton(onClick = { photoPicker.launch("image/*") }, enabled = enabled, modifier = Modifier.size(36.dp)) {
-                Icon(Icons.Default.AttachFile, contentDescription = "Enviar foto", tint = TextMuted, modifier = Modifier.size(20.dp))
+            IconButton(onClick = onBrowser, modifier = Modifier.size(36.dp)) {
+                Text("🌐")
+            }
+            IconButton(onClick = { Voice.enabled.value = !Voice.enabled.value; Voice.stop() }, modifier = Modifier.size(36.dp)) {
+                Text(if (Voice.enabled.value) "🔊" else "🔇")
             }
             IconButton(
                 onClick = {
@@ -879,6 +893,7 @@ private fun ChatComposer(
                         putExtra(RecognizerIntent.EXTRA_LANGUAGE, "pt-BR")
                         putExtra(RecognizerIntent.EXTRA_PROMPT, "Fale sua tarefa")
                     }
+                    Voice.stop()
                     try { voiceLauncher.launch(intent) } catch (e: Exception) { }
                 },
                 enabled = enabled,

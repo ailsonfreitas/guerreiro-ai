@@ -72,9 +72,20 @@ object MemoryVault {
         val file = vault.findFile("Memoria.md") ?: return ""
         return try {
             context.contentResolver.openInputStream(file.uri)
-                ?.bufferedReader()?.use { it.readText() }?.take(4000) ?: ""
+                ?.bufferedReader()?.use { it.readText() }?.takeLast(4000) ?: ""
         } catch (e: Exception) { "" }
     }
+
+    /** Acrescenta um fato à Memoria.md, sem repetir. */
+    fun remember(context: Context, fact: String): Boolean = runCatching {
+        val file = vaultDir(context)!!.findFile("Memoria.md")!!
+        val old = context.contentResolver.openInputStream(file.uri)!!.bufferedReader().use { it.readText() }
+        val line = "- " + fact.replace("\n", " ").take(300)
+        if (line !in old) context.contentResolver.openOutputStream(file.uri, "wt")!!.use {
+            it.write((old.trimEnd() + "\n" + line + "\n").toByteArray())
+        }
+        true
+    }.getOrDefault(false)
 
     /** Salva/atualiza a nota Markdown de uma sessão. */
     fun saveSession(context: Context, agentName: String, session: Session) {
