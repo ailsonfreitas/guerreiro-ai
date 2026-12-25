@@ -109,10 +109,16 @@ object Providers {
         else prefs(c).edit().remove("key_" + provider.id).apply()
     }
 
-    suspend fun models(c: Context): List<String> {
-        // Captura provedor e chave antes da rede: se o usuário trocar de provedor
-        // durante a busca, a lista não é salva no provedor errado.
-        val provider = current(c)
+    /** Lista conhecida está velha/vazia? (mais de 24h ou nunca buscada) */
+    fun modelsStale(c: Context, provider: Provider): Boolean {
+        val at = prefs(c).getLong("models_at_" + provider.id, 0L)
+        return knownModels(c, provider).isEmpty() ||
+            System.currentTimeMillis() - at > 24 * 60 * 60_000L
+    }
+
+    suspend fun models(c: Context): List<String> = modelsFor(c, current(c))
+
+    suspend fun modelsFor(c: Context, provider: Provider): List<String> {
         val key = keyFor(c, provider)
         return withContext(Dispatchers.IO) {
             val connection = (URL(provider.url + "/models").openConnection() as HttpURLConnection).apply {
@@ -136,7 +142,10 @@ object Providers {
                     List(data.length()) { data.optJSONObject(it)?.optString("id").orEmpty() }
                         .filter { it.isNotBlank() }
                 )
-                prefs(c).edit().putString("models_" + provider.id, list.joinToString("\n")).apply()
+                prefs(c).edit()
+                    .putString("models_" + provider.id, list.joinToString("\n"))
+                    .putLong("models_at_" + provider.id, System.currentTimeMillis())
+                    .apply()
                 list
             } finally {
                 connection.disconnect()

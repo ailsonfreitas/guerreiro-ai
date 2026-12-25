@@ -395,16 +395,31 @@ private fun GuerreiroApp() {
                         // modelos de chat, decisão pelo código HTTP, modelo que
                         // falhou fica de molho (cooldown) e é pulado. Teto de
                         // 4 modelos por mensagem. Manual não troca.
+                        // Valida a cadeia contra a lista real da chave: se a
+                        // lista conhecida está vazia/velha, busca /models antes
+                        // de tentar qualquer nome (causa raiz dos 404 em série).
+                        if (Providers.autoFree(app) && Providers.modelsStale(app, provider)) {
+                            runCatching { Providers.modelsFor(app, provider) }
+                        }
                         val chain = mutableListOf<Triple<Provider, String, String>>()
-                        chain.add(Triple(provider, model, key))
+                        // Principal também validado: no automático, nome fora da
+                        // lista real da chave não é tentado.
+                        val knownHere = Providers.knownModels(app, provider)
+                        val principalValid = !Providers.autoFree(app) || knownHere.isEmpty() ||
+                            knownHere.any {
+                                it.removePrefix("models/").equals(
+                                    model.removePrefix("models/"), ignoreCase = true
+                                )
+                            }
+                        if (principalValid) chain.add(Triple(provider, model, key))
                         if (Providers.autoFree(app)) {
-                            ModelFallback.chain(provider, Providers.knownModels(app, provider))
+                            ModelFallback.validatedChain(provider, Providers.knownModels(app, provider))
                                 .filter { it != model }
                                 .forEach { chain.add(Triple(provider, it, key)) }
                             Providers.all.filter { it.id != provider.id }.forEach { other ->
                                 val otherKey = Providers.keyFor(app, other)
                                 if (!otherKey.isNullOrBlank()) {
-                                    ModelFallback.chain(other, Providers.knownModels(app, other))
+                                    ModelFallback.validatedChain(other, Providers.knownModels(app, other))
                                         .forEach { chain.add(Triple(other, it, otherKey)) }
                                 }
                             }

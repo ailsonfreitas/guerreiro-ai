@@ -58,3 +58,28 @@ class ModelFallbackTest {
         assertFalse(chain.contains("outro-modelo"))
     }
 }
+
+class ValidatedChainTest {
+    @org.junit.Test
+    fun `cadeia validada so tenta modelo que existe na lista da chave`() {
+        val gemini = Providers.all.first { it.id == "gemini" }
+        val known = listOf(
+            "models/gemini-flash-latest",
+            "models/gemini-2.5-flash",
+            "models/gemini-2.5-flash-preview-tts"
+        )
+        val chain = ModelFallback.validatedChain(gemini, known)
+        org.junit.Assert.assertTrue(chain.isNotEmpty())
+        org.junit.Assert.assertTrue(chain.all { it in known })
+        org.junit.Assert.assertFalse(chain.any { it.contains("tts") })
+    }
+
+    @org.junit.Test
+    fun `sem lista conhecida nao inventa modelo alem do principal`() {
+        val gemini = Providers.all.first { it.id == "gemini" }
+        org.junit.Assert.assertEquals(
+            listOf("gemini-flash-latest"),
+            ModelFallback.validatedChain(gemini, emptyList())
+        )
+    }
+}

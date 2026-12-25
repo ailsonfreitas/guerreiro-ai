@@ -53,6 +53,28 @@ object ModelFallback {
      * Cadeia do provedor: curada primeiro; no OpenRouter entram também os
      * marcados `:free` da lista conhecida (filtrados para chat), sem varrer tudo.
      */
+    /**
+     * Cadeia VALIDADA contra a lista real de modelos da chave do usuário:
+     * nome que não está na lista nunca é tentado (era a causa dos 404 em
+     * sequência). Sem lista conhecida, só o principal curado. Compara
+     * ignorando o prefixo models/ do Gemini e devolve o nome exato da lista.
+     */
+    fun validatedChain(provider: Provider, known: List<String>): List<String> {
+        if (known.isEmpty()) return chain(provider, known).take(1)
+        fun norm(id: String) = id.removePrefix("models/").lowercase()
+        val byNorm = known.associateBy { norm(it) }
+        val wanted = chain(provider, known) +
+            known.filter {
+                isChatModel(it) && (it.contains("flash", true) || it.contains("lite", true) ||
+                    it.contains("mini", true) || Providers.isFree(it))
+            }
+        return wanted.mapNotNull { byNorm[norm(it)] }
+            .filter { isChatModel(it) }
+            .distinct()
+            .take(MAX_MODELS_PER_MESSAGE)
+            .ifEmpty { chain(provider, known).take(1) }
+    }
+
     fun chain(provider: Provider, known: List<String>): List<String> {
         val curated = chains[provider.id] ?: listOf(provider.model)
         val extra = when (provider.id) {
