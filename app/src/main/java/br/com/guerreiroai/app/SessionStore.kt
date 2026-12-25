@@ -8,6 +8,7 @@ data class StoredMessage(val role: String, val text: String)
 
 data class Session(
     val id: Long,
+    val agentId: Long = 0L,
     var title: String,
     var updatedAt: Long,
     val messages: MutableList<StoredMessage> = mutableListOf()
@@ -30,6 +31,7 @@ object SessionStore {
                 val msgs = obj.optJSONArray("messages") ?: JSONArray()
                 Session(
                     id = obj.getLong("id"),
+                    agentId = obj.optLong("agentId", 0L),
                     title = obj.optString("title", "Sessão"),
                     updatedAt = obj.optLong("updatedAt", obj.getLong("id")),
                     messages = MutableList(msgs.length()) { j ->
@@ -53,6 +55,7 @@ object SessionStore {
             array.put(
                 JSONObject()
                     .put("id", session.id)
+                    .put("agentId", session.agentId)
                     .put("title", session.title)
                     .put("updatedAt", session.updatedAt)
                     .put("messages", msgs)

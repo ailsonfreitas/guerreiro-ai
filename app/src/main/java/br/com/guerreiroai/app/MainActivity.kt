@@ -16,6 +16,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -52,6 +55,8 @@ import androidx.compose.material.icons.filled.Flight
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -133,12 +138,22 @@ private fun GuerreiroApp() {
     var autoModel by rememberSaveable { mutableStateOf(true) }
     var manualModel by rememberSaveable { mutableStateOf("openrouter/free") }
     val sessions = remember { mutableStateListOf<Session>().apply { addAll(SessionStore.load(context)) } }
-    var currentId by rememberSaveable { mutableStateOf(sessions.firstOrNull()?.id ?: System.currentTimeMillis()) }
+    var currentId by rememberSaveable {
+        mutableStateOf(
+            sessions.firstOrNull { it.agentId == AgentStore.currentId(context) }?.id
+                ?: System.currentTimeMillis()
+        )
+    }
     var search by rememberSaveable { mutableStateOf("") }
     var pendingDelete by remember { mutableStateOf<Session?>(null) }
+    val agents = remember { mutableStateListOf<Agent>().apply { addAll(AgentStore.load(context)) } }
+    var currentAgentId by rememberSaveable { mutableStateOf(AgentStore.currentId(context)) }
+    var showNewAgent by remember { mutableStateOf(false) }
+    val currentAgent = agents.firstOrNull { it.id == currentAgentId } ?: AgentStore.principal
     val messages = remember {
         mutableStateListOf<UiMessage>().apply {
-            sessions.firstOrNull()?.messages?.forEach { add(UiMessage(it.role, it.text)) }
+            sessions.firstOrNull { it.agentId == AgentStore.currentId(context) }
+                ?.messages?.forEach { add(UiMessage(it.role, it.text)) }
         }
     }
 
@@ -148,7 +163,7 @@ private fun GuerreiroApp() {
         val title = sessionTitle(messages.firstOrNull { it.role == "user" }?.text)
         val existing = sessions.firstOrNull { it.id == currentId }
         if (existing == null) {
-            sessions.add(0, Session(currentId, title, now,
+            sessions.add(0, Session(currentId, currentAgentId, title, now,
                 messages.map { StoredMessage(it.role, it.text) }.toMutableList()))
         } else {
             existing.title = title
@@ -188,6 +203,18 @@ private fun GuerreiroApp() {
         }
     }
 
+    fun selectAgent(agent: Agent) {
+        if (busy) { info = "Aguarde a resposta terminar para trocar de agente."; return }
+        persist()
+        currentAgentId = agent.id
+        AgentStore.saveCurrentId(context, agent.id)
+        val latest = sessions.firstOrNull { it.agentId == agent.id }
+        currentId = latest?.id ?: System.currentTimeMillis()
+        messages.clear()
+        latest?.messages?.forEach { messages.add(UiMessage(it.role, it.text)) }
+        screen = "chat"
+    }
+
     fun sendText(raw: String) {
         val text = raw.trim()
         if (text.isEmpty() || busy) return
@@ -206,11 +233,11 @@ private fun GuerreiroApp() {
         scope.launch {
             try {
                 val reply = try {
-                    OpenRouterClient.sendMessage(key, model, history)
+                    OpenRouterClient.sendMessage(key, model, history, currentAgent.instruction)
                 } catch (firstError: Exception) {
                     if (!autoModel && model != "openrouter/free") {
                         info = "O modelo escolhido falhou. Tentando o roteador gratuito..."
-                        OpenRouterClient.sendMessage(key, "openrouter/free", history)
+                        OpenRouterClient.sendMessage(key, "openrouter/free", history, currentAgent.instruction)
                     } else throw firstError
                 }
                 messages.add(UiMessage("assistant", reply))
@@ -244,75 +271,130 @@ private fun GuerreiroApp() {
                 textContentColor = TextMuted
             )
         }
+        if (showNewAgent) {
+            var agentName by remember { mutableStateOf("") }
+            var agentInstruction by remember { mutableStateOf("") }
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = { showNewAgent = false },
+                title = { Text("Novo agente") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        BasicTextField(
+                            value = agentName,
+                            onValueChange = { agentName = it },
+                            modifier = Modifier.fillMaxWidth().background(Panel2, RoundedCornerShape(10.dp))
+                                .border(1.dp, Border, RoundedCornerShape(10.dp)).padding(12.dp),
+                            textStyle = TextStyle(color = TextMain, fontSize = 14.sp),
+                            singleLine = true,
+                            decorationBox = { inner ->
+                                Box {
+                                    if (agentName.isEmpty()) Text("Nome do agente", color = TextMuted, fontSize = 14.sp)
+                                    inner()
+                                }
+                            }
+                        )
+                        BasicTextField(
+                            value = agentInstruction,
+                            onValueChange = { agentInstruction = it },
+                            modifier = Modifier.fillMaxWidth().height(110.dp).background(Panel2, RoundedCornerShape(10.dp))
+                                .border(1.dp, Border, RoundedCornerShape(10.dp)).padding(12.dp),
+                            textStyle = TextStyle(color = TextMain, fontSize = 14.sp, lineHeight = 20.sp),
+                            decorationBox = { inner ->
+                                Box {
+                                    if (agentInstruction.isEmpty()) {
+                                        Text("Como ele deve se comportar? Ex.: você é um especialista em vendas...", color = TextMuted, fontSize = 14.sp)
+                                    }
+                                    inner()
+                                }
+                            }
+                        )
+                    }
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            val agent = Agent(
+                                System.currentTimeMillis(),
+                                agentName.trim().ifBlank { "Novo agente" },
+                                agentInstruction.trim().ifBlank { AgentStore.principal.instruction }
+                            )
+                            agents.add(agent)
+                            AgentStore.save(context, agents)
+                            showNewAgent = false
+                            selectAgent(agent)
+                        }
+                    ) { Text("Criar", color = Neon, fontWeight = FontWeight.Bold) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showNewAgent = false }) { Text("Cancelar") }
+                },
+                containerColor = Panel,
+                titleContentColor = TextMain,
+                textContentColor = TextMuted
+            )
+        }
         ModalNavigationDrawer(
             drawerState = drawerState,
             drawerContent = {
                 Column(
-                    Modifier.fillMaxSize().background(Panel).padding(18.dp),
+                    Modifier.fillMaxHeight().fillMaxWidth(0.82f).widthIn(max = 340.dp)
+                        .background(Panel).statusBarsPadding().navigationBarsPadding()
+                        .padding(horizontal = 18.dp, vertical = 14.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        WarriorAvatar(52)
-                        Spacer(Modifier.width(12.dp))
-                        Column {
-                            Text("Guerreiro", color = TextMain, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Box(Modifier.size(7.dp).background(Color(0xFF35E065), CircleShape))
-                                Spacer(Modifier.width(6.dp))
-                                Text(if (apiKeyPresent) "Online • Agente de IA" else "Configure a chave • Agente de IA", color = TextMuted, fontSize = 12.sp)
-                            }
+                    Text("Guerreiro", color = TextMain, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(6.dp))
+                    Text("AGENTES", color = TextMuted, fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp)
+                    agents.forEach { agent ->
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .background(if (agent.id == currentAgentId) Panel2 else Color.Transparent, RoundedCornerShape(12.dp))
+                                .clickable { selectAgent(agent); scope.launch { drawerState.close() } }
+                                .padding(horizontal = 12.dp, vertical = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            WarriorAvatar(30)
+                            Spacer(Modifier.width(12.dp))
+                            Text(agent.name, color = TextMain, fontSize = 16.sp, fontWeight = FontWeight.Medium, maxLines = 1)
                         }
                     }
-                    BasicTextField(
-                        value = search,
-                        onValueChange = { search = it },
-                        modifier = Modifier.fillMaxWidth().background(Panel2, RoundedCornerShape(12.dp))
-                            .border(1.dp, Border, RoundedCornerShape(12.dp)).padding(13.dp),
-                        textStyle = TextStyle(color = TextMain, fontSize = 14.sp),
-                        singleLine = true,
-                        decorationBox = { inner ->
-                            Box {
-                                if (search.isEmpty()) Text("Buscar sessões...", color = TextMuted, fontSize = 14.sp)
-                                inner()
-                            }
-                        }
-                    )
-                    Button(
-                        onClick = { newSession(); scope.launch { drawerState.close() } },
-                        modifier = Modifier.fillMaxWidth().height(52.dp),
-                        shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = Neon, contentColor = Color.White)
+                    Row(
+                        Modifier.fillMaxWidth().clickable { showNewAgent = true }
+                            .padding(horizontal = 12.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Default.Add, contentDescription = null)
-                        Spacer(Modifier.width(8.dp))
-                        Text("Nova sessão", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                        Icon(Icons.Default.Add, contentDescription = null, tint = Neon, modifier = Modifier.size(24.dp))
+                        Spacer(Modifier.width(12.dp))
+                        Text("Novo agente", color = Neon, fontSize = 16.sp, fontWeight = FontWeight.Medium)
                     }
-                    Text("Sessões", color = TextMuted, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    Divider(color = Border)
+                    Text("SESSÕES", color = TextMuted, fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp)
                     val visible = sessions.filter {
-                        search.isBlank() || it.title.contains(search, ignoreCase = true)
+                        it.agentId == currentAgentId &&
+                            (search.isBlank() || it.title.contains(search, ignoreCase = true))
                     }
                     if (visible.isEmpty()) {
                         Text(
-                            if (sessions.isEmpty()) "Nenhuma sessão ainda. Comece uma conversa e ela aparece aqui."
+                            if (sessions.none { it.agentId == currentAgentId })
+                                "Nenhuma sessão ainda. Comece uma conversa e ela aparece aqui."
                             else "Nenhuma sessão encontrada para essa busca.",
                             color = TextMuted, fontSize = 13.sp, lineHeight = 19.sp
                         )
                     }
                     LazyColumn(
                         Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         items(visible, key = { it.id }) { session ->
                             Row(
                                 Modifier.fillMaxWidth()
                                     .background(if (session.id == currentId) Panel2 else Color.Transparent, RoundedCornerShape(12.dp))
-                                    .border(1.dp, if (session.id == currentId) Border else Color.Transparent, RoundedCornerShape(12.dp))
                                     .clickable { openSession(session); scope.launch { drawerState.close() } }
                                     .padding(horizontal = 12.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Column(Modifier.weight(1f)) {
-                                    Text(session.title, color = TextMain, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+                                    Text(session.title, color = TextMain, fontSize = 15.sp, maxLines = 1)
                                     Text(formatSessionDate(session.updatedAt), color = TextMuted, fontSize = 12.sp)
                                 }
                                 IconButton(onClick = { pendingDelete = session }, modifier = Modifier.size(32.dp)) {
@@ -321,18 +403,44 @@ private fun GuerreiroApp() {
                             }
                         }
                     }
-                    Divider(color = Border)
                     Row(
-                        Modifier.fillMaxWidth().clickable { screen = "perfil"; scope.launch { drawerState.close() } }.padding(vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        WarriorAvatar(44)
-                        Spacer(Modifier.width(12.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text("Meu perfil", color = TextMain, fontWeight = FontWeight.SemiBold)
-                            Text("Versão 0.3.1", color = Neon, fontSize = 12.sp)
+                        IconButton(
+                            onClick = { screen = "perfil"; scope.launch { drawerState.close() } },
+                            modifier = Modifier.size(46.dp).background(Panel2, CircleShape)
+                        ) {
+                            Icon(Icons.Default.Settings, contentDescription = "Configurações", tint = TextMain)
                         }
-                        Icon(Icons.Default.Settings, contentDescription = "Configurações", tint = TextMuted)
+                        Row(
+                            Modifier.weight(1f).height(46.dp).background(Panel2, RoundedCornerShape(23.dp))
+                                .padding(horizontal = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Default.Search, contentDescription = null, tint = TextMuted, modifier = Modifier.size(20.dp))
+                            Spacer(Modifier.width(8.dp))
+                            BasicTextField(
+                                value = search,
+                                onValueChange = { search = it },
+                                modifier = Modifier.weight(1f),
+                                textStyle = TextStyle(color = TextMain, fontSize = 14.sp),
+                                singleLine = true,
+                                decorationBox = { inner ->
+                                    Box {
+                                        if (search.isEmpty()) Text("Pesquisar", color = TextMuted, fontSize = 14.sp)
+                                        inner()
+                                    }
+                                }
+                            )
+                        }
+                        IconButton(
+                            onClick = { newSession(); scope.launch { drawerState.close() } },
+                            modifier = Modifier.size(46.dp).background(Panel2, CircleShape)
+                        ) {
+                            Icon(Icons.Default.Edit, contentDescription = "Nova conversa", tint = TextMain)
+                        }
                     }
                 }
             },
@@ -340,7 +448,7 @@ private fun GuerreiroApp() {
         ) {
             Scaffold(
                 containerColor = Bg,
-                contentWindowInsets = WindowInsets(0, 0, 0, 0),
+                
                 topBar = {
                     TopAppBar(
                         title = {

@@ -13,10 +13,10 @@ object OpenRouterClient {
     private const val CHAT_URL = "https://openrouter.ai/api/v1/chat/completions"
     private const val SYSTEM_PROMPT = "Você é o GUERREIRO AI, um assistente pessoal inteligente, leal, adaptável e objetivo. Ajude a planejar e resolver tarefas com clareza. Não afirme que executou ações externas ou criou arquivos quando isso não aconteceu."
 
-    suspend fun sendMessage(apiKey: String, model: String, history: List<ChatTurn>): String =
+    suspend fun sendMessage(apiKey: String, model: String, history: List<ChatTurn>, systemPrompt: String = SYSTEM_PROMPT): String =
         withContext(Dispatchers.IO) {
             val messages = JSONArray().apply {
-                put(JSONObject().put("role", "system").put("content", SYSTEM_PROMPT))
+                put(JSONObject().put("role", "system").put("content", systemPrompt))
                 history.forEach { turn ->
                     put(JSONObject().put("role", turn.role).put("content", turn.content))
                 }

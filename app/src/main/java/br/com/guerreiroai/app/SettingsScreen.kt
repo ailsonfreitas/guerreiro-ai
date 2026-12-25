@@ -172,6 +172,9 @@ internal fun SettingsScreen(
             }
         }
         item {
+            UpdateCard()
+        }
+        item {
             SettingsCard(title = "Agente e ferramentas", subtitle = "A base atual está começando pelo chat online. Ferramentas de pesquisa, arquivos, execução e agentes especializados serão adicionadas em etapas.") {
                 Text("Terminal", color = TextMain, fontWeight = FontWeight.SemiBold)
                 Text("O terminal ficará escondido aqui e só será liberado quando o ambiente isolado estiver pronto.", color = TextMuted, fontSize = 12.sp, lineHeight = 18.sp)
@@ -205,5 +208,69 @@ internal fun TerminalPlaceholder(modifier: Modifier, onBack: () -> Unit) {
         Text("Terminal", color = TextMain, fontSize = 22.sp, fontWeight = FontWeight.Bold)
         Text("O terminal ainda não está disponível. Ele será implementado como um ambiente isolado do aplicativo, sem depender do Termux.", color = TextMuted, fontSize = 14.sp, lineHeight = 21.sp)
         OutlinedButton(onClick = onBack) { Text("Voltar às Configurações", color = Neon) }
+    }
+}
+
+@Composable
+private fun UpdateCard() {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = rememberCoroutineScope()
+    var status by remember { mutableStateOf("") }
+    var checking by remember { mutableStateOf(false) }
+    var update by remember { mutableStateOf<UpdateInfo?>(null) }
+    val versionCode = remember {
+        try {
+            context.packageManager.getPackageInfo(context.packageName, 0).longVersionCode.toInt()
+        } catch (e: Exception) { 0 }
+    }
+    val versionName = remember {
+        try {
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: ""
+        } catch (e: Exception) { "" }
+    }
+    SettingsCard(
+        title = "Atualização",
+        subtitle = "Versão instalada: $versionName. O app consulta a página de download no GitHub."
+    ) {
+        if (status.isNotBlank()) Text(status, color = TextMuted, fontSize = 12.sp, lineHeight = 18.sp)
+        if (update == null) {
+            OutlinedButton(
+                onClick = {
+                    checking = true; status = "Procurando atualização..."
+                    scope.launch {
+                        try {
+                            val found = Updater.check(versionCode)
+                            if (found == null) status = "Você já está na versão mais recente."
+                            else {
+                                update = found
+                                status = "Nova versão disponível. Toque em baixar e instalar."
+                            }
+                        } catch (e: Exception) {
+                            status = e.message ?: "Não consegui consultar atualizações."
+                        } finally { checking = false }
+                    }
+                },
+                enabled = !checking,
+                modifier = Modifier.fillMaxWidth(),
+                border = androidx.compose.foundation.BorderStroke(1.dp, Border)
+            ) { Text(if (checking) "Procurando..." else "Procurar atualização", color = Neon) }
+        } else {
+            Button(
+                onClick = {
+                    checking = true; status = "Baixando atualização..."
+                    scope.launch {
+                        try {
+                            Updater.downloadAndInstall(context, update!!)
+                            status = "Download pronto. Confirme a instalação na tela do Android."
+                        } catch (e: Exception) {
+                            status = e.message ?: "Falha ao baixar a atualização."
+                        } finally { checking = false }
+                    }
+                },
+                enabled = !checking,
+                modifier = Modifier.fillMaxWidth(),
+                colors = ButtonDefaults.buttonColors(containerColor = Neon, contentColor = Color.White)
+            ) { Text("Baixar e instalar", fontWeight = FontWeight.Bold) }
+        }
     }
 }
