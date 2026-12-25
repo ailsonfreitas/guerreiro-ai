@@ -27,19 +27,11 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.13'
-      - name: Trocar senha da chave pela senha secreta (uma vez)
-        if: github.ref == 'refs/heads/main'
+      - name: Restaurar chave do cofre (se existir)
         env:
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
         run: |
-          if [ -n "$KEYSTORE_PASSWORD" ] && keytool -list -keystore guerreiro.keystore -storepass guerreiro123 >/dev/null 2>&1; then
-            keytool -storepasswd -keystore guerreiro.keystore -storepass guerreiro123 -new "$KEYSTORE_PASSWORD"
-            git config user.name "github-actions[bot]"
-            git config user.email "github-actions[bot]@users.noreply.github.com"
-            git add guerreiro.keystore
-            git commit -m "Chave de assinatura protegida por senha secreta"
-            git push
-          fi
+          if [ -n "$KEYSTORE_B64" ]; then echo "$KEYSTORE_B64" | base64 -d > guerreiro.keystore; fi
       - name: Rodar testes
         env:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}

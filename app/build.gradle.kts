@@ -12,8 +12,8 @@ android {
         applicationId = "br.com.guerreiroai.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 10
-        versionName = "0.8.0"
+        versionCode = 11
+        versionName = "0.8.1"
     }
 
     buildFeatures {
@@ -25,9 +25,9 @@ android {
         // diferente e o Android recusa atualizar por cima da versão anterior.
         create("guerreiro") {
             storeFile = file("../guerreiro.keystore")
-            storePassword = System.getenv("KEYSTORE_PASSWORD") ?: "guerreiro123"
+            storePassword = System.getenv("KEYSTORE_PASSWORD") ?: error("Defina KEYSTORE_PASSWORD para assinar o APK")
             keyAlias = "guerreiro"
-            keyPassword = System.getenv("KEYSTORE_PASSWORD") ?: "guerreiro123"
+            keyPassword = System.getenv("KEYSTORE_PASSWORD") ?: error("Defina KEYSTORE_PASSWORD para assinar o APK")
         }
     }
 
