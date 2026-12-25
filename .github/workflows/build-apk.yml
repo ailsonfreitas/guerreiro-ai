@@ -27,6 +27,10 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.13'
+      - name: Restaurar chave de assinatura
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+        run: echo "$KEYSTORE_B64" | base64 -d > guerreiro.keystore
       - name: Rodar testes
         run: gradle --no-daemon testDebugUnitTest
       - name: Compilar APK de teste

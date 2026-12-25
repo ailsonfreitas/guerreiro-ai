@@ -20,9 +20,21 @@ android {
         compose = true
     }
 
+    signingConfigs {
+        // Assinatura fixa: sem ela, cada compilação no GitHub gera uma chave
+        // diferente e o Android recusa atualizar por cima da versão anterior.
+        create("guerreiro") {
+            storeFile = file("../guerreiro.keystore")
+            storePassword = "guerreiro123"
+            keyAlias = "guerreiro"
+            keyPassword = "guerreiro123"
+        }
+    }
+
     buildTypes {
         // Encolhe o APK removendo código e recursos não usados (ex.: ícones).
         debug {
+            signingConfig = signingConfigs.getByName("guerreiro")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
