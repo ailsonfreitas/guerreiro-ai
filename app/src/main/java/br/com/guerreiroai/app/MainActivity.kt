@@ -1320,10 +1320,12 @@ private fun MessageBubble(message: UiMessage) {
             // Ação do agente recolhida com nome e símbolo.
             val actionMatch = Regex("(?s)(?:```|''')\\s*(terminal|navegar|lembrar)\\s*\\n.*?(?:```|'''|$)")
                 .find(display)
+                ?: Regex("(?is)^\\s*(navegar)[ \t]*\r?\n?[ \t]*https://\\S+\s*$")
+                    .find(display)
             if (actionMatch != null && message.role == "assistant") {
                 var showAction by remember(message.text) { mutableStateOf(false) }
                 val label = when (actionMatch.groupValues[1]) {
-                    "navegar" -> "Pesquisando 🔍"
+                    "navegar" -> "Pesquisado 🔍"
                     "terminal" -> "Terminal ⏣"
                     else -> "Memória 🧠"
                 }
@@ -1338,7 +1340,17 @@ private fun MessageBubble(message: UiMessage) {
             val visible = display.trim()
             if (visible.isNotBlank()) {
                 // Resultado de ferramenta e resumo longos nascem recolhidos.
-                if ((message.role == "tool" || message.role == "summary") && visible.length > 280) {
+                if (message.role == "tool" && visible.length > 120) {
+                    var expanded by remember(message.text) { mutableStateOf(false) }
+                    TextButton(onClick = { expanded = !expanded }) {
+                        Text("Resultado " + if (expanded) "▲" else "▼",
+                            color = TextMuted, fontSize = 12.sp)
+                    }
+                    if (expanded) {
+                        Text(renderMarkdown(visible),
+                            color = TextMain, fontSize = 14.sp, lineHeight = 21.sp)
+                    }
+                } else if (message.role == "summary" && visible.length > 280) {
                     var expanded by remember(message.text) { mutableStateOf(false) }
                     Text(
                         renderMarkdown(if (expanded) visible else visible.take(280) + "…"),

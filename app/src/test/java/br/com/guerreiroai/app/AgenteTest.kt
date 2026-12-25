@@ -152,4 +152,31 @@ class ParseEstritoTest {
         org.junit.Assert.assertTrue(Providers.isFree("meta-llama/llama-3:free"))
         org.junit.Assert.assertFalse(Providers.isFree("gpt-4o"))
     }
+
+    @Test
+    fun navegarSemCercaExecuta() {
+        val a = Agente.parse("navegar https://html.duckduckgo.com/html/?q=bolsonaro")
+        assertEquals("navegar", a?.type)
+        assertEquals("https://html.duckduckgo.com/html/?q=bolsonaro", a?.value)
+        val b = Agente.parse("navegar\nhttps://example.com/noticia")
+        assertEquals("https://example.com/noticia", b?.value)
+        // Com texto junto não é ação.
+        assertNull(Agente.parse("Vou pesquisar: navegar https://example.com"))
+    }
+
+    @Test
+    fun limpezaRemoveMenuESeletorDePaises() {
+        val html = "<html><head><style>x</style></head><body>" +
+            "<select><option>All Regions</option><option>Brazil</option><option>Chile</option></select>" +
+            "<nav>Menu Settings</nav>" +
+            "<a href='https://exemplo.com'>Bolsonaro anuncia medida</a>" +
+            "<p>Resumo da noticia aqui.</p><p>Resumo da noticia aqui.</p>" +
+            "<footer>Privacy Terms</footer></body></html>"
+        val text = Agente.cleanPageText(html)
+        assertTrue(text.contains("Bolsonaro anuncia medida"))
+        assertTrue(text.contains("Resumo da noticia aqui."))
+        assertFalse(text.contains("Brazil"))
+        assertFalse(text.contains("All Regions"))
+        assertEquals(1, text.split("Resumo da noticia aqui.").size - 1)
+    }
 }

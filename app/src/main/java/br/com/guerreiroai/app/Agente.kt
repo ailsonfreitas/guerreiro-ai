@@ -57,6 +57,13 @@ object Agente {
         // ou depois dele) não é executado.
         val clean = stripThought(reply).trim()
         // Aceita crases ou aspas e bloco sem fechamento.
+        // Sem cerca também vale para navegar: linha "navegar" + URL https,
+        // e nada mais na resposta (modelo pequeno esquece as crases).
+        Regex("(?i)^navegar[ \t]*\r?\n?[ \t]*(https://[^\s<>\"')\]]+)[ \t]*$")
+            .find(clean)?.let { bare ->
+                val url = bare.groupValues[1].trimEnd('.', ',', ';', ':', '!', '?')
+                return Action("navegar", "https://" + url.substring(8))
+            }
         val opening = Regex("^(```|''')\\s*(terminal|navegar|lembrar)\\b[ \\t]*\\r?\\n?")
             .find(clean) ?: return null
         val type = opening.groupValues[2]
@@ -166,6 +173,37 @@ object Agente {
             ?: "A página demorou demais (mais de 25 segundos) e foi abandonada."
     }
 
+
+    /**
+     * Texto legível da página, sem o lixo de menu: fora script/estilo/
+     * navegação/cabeçalho/rodapé/seletores (a lista de países do
+     * DuckDuckGo mora num <select>), linhas repetidas e frases de menu.
+     */
+    internal fun cleanPageText(html: String): String {
+        var text = html.replace(
+            Regex("(?is)<(script|style|nav|header|footer|aside|select|form|button|noscript)\\b.*?</\\1>"), " "
+        )
+        text = text.replace(Regex("(?i)<br\\s*/?>|</(p|div|li|tr|h[1-6]|a)>"), "\n")
+        text = text.replace(Regex("<[^>]+>"), " ")
+        text = text.replace("&nbsp;", " ").replace("&amp;", "&")
+            .replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"")
+            .replace("&#39;", "'").replace("&apos;", "'")
+        val junk = listOf(
+            "all regions", "any time", "past day", "past week", "past month",
+            "past year", "safe search", "settings", "sign in", "log in",
+            "privacy", "terms", "cookies", "skip to content", "menu"
+        )
+        val seen = mutableSetOf<String>()
+        return text.lines()
+            .map { it.replace(Regex("\\s+"), " ").trim() }
+            .filter { line ->
+                line.length >= 3 && junk.none { line.equals(it, ignoreCase = true) } &&
+                    seen.add(line.lowercase())
+            }
+            .joinToString("\n")
+            .trim()
+    }
+
     private fun fetchPageBlocking(startUrl: String): String {
         var url = startUrl
         var redirects = 0
@@ -221,14 +259,13 @@ object Agente {
                 }
                 String(buffer, 0, size)
             }
-            val text = html.replace(Regex("(?is)<(script|style)\\b.*?</\\1>"), " ")
-                .replace(Regex("<[^>]+>"), " ").replace(Regex("\\s+"), " ").trim()
+            val text = cleanPageText(html)
             return when {
                 text.isEmpty() ->
                     "A página abriu (HTTP 200), mas não tinha texto legível " +
                         "(pode depender de JavaScript, exigir login ou estar vazia)."
-                text.length <= 6000 -> text
-                else -> text.take(6000) + " [texto truncado em 6000 caracteres]"
+                text.length <= 4000 -> text
+                else -> text.take(4000) + " [texto truncado em 4000 caracteres]"
             }
         }
     }
