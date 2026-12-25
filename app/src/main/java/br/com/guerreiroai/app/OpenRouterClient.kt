@@ -83,7 +83,8 @@ object OpenRouterClient {
         }
 
         return try {
-            connection.outputStream.use { output ->
+            try {
+                connection.outputStream.use { output ->
                 output.write(body.toString().toByteArray(Charsets.UTF_8))
             }
             val code = connection.responseCode
@@ -95,7 +96,9 @@ object OpenRouterClient {
                     if (error is JSONObject) error.optString("message") else error?.toString().orEmpty()
                 }.getOrNull().orEmpty()
                 val suffix = if (detail.isNotBlank()) " Detalhe do provedor: $detail" else ""
-                throw IllegalStateException(
+                val retryAfter = connection.getHeaderField("Retry-After")?.toLongOrNull()
+                throw ProviderException(
+                    code, ProviderException.Kind.HTTP, retryAfter,
                     when (code) {
                         400 -> "O provedor recusou o pedido (400). O modelo $model pode não aceitar esta conversa.$suffix"
                         401 -> "Chave do provedor inválida ou sem autorização (401). Confira a chave nas Configurações.$suffix"
@@ -109,7 +112,8 @@ object OpenRouterClient {
                 )
             }
             val json = runCatching { JSONObject(responseText) }.getOrElse {
-                throw IllegalStateException(
+                throw ProviderException(
+                    code, ProviderException.Kind.INVALID, null,
                     "O provedor retornou erro: resposta inválida (HTTP $code) do modelo $model."
                 )
             }
@@ -126,11 +130,25 @@ object OpenRouterClient {
             // 200 sem texto é falha do modelo, não resposta: lança para o fallback
             // tentar outro modelo em vez de mostrar um balão vazio.
             if (normalized.isBlank() || normalized == "<thought></thought>") {
-                throw IllegalStateException(
+                throw ProviderException(
+                    code, ProviderException.Kind.EMPTY, null,
                     "O provedor retornou erro: resposta vazia (HTTP $code) do modelo $model."
                 )
             }
             normalized
+            } catch (e: ProviderException) {
+                throw e
+            } catch (e: java.net.SocketTimeoutException) {
+                throw ProviderException(
+                    null, ProviderException.Kind.TIMEOUT, null,
+                    "O provedor demorou demais para responder (timeout) no modelo $model."
+                )
+            } catch (e: java.io.IOException) {
+                throw ProviderException(
+                    null, ProviderException.Kind.NETWORK, null,
+                    "Falha de rede ao falar com o provedor no modelo $model: ${e.message ?: "sem conexão"}."
+                )
+            }
         } finally {
             connection.disconnect()
         }

@@ -391,72 +391,66 @@ private fun GuerreiroApp() {
                         }
                     }
                     val reply = run {
-                        // Regra do Ailson: na mensagem exata de erro do provedor (e em
-                        // limite/sobrecarga/chave/saldo/rede), tenta outros modelos
-                        // GRÁTIS e depois outro provedor com chave salva. Máx. 6 tentativas.
-                        val attempts = mutableListOf<Triple<Provider, String, String>>()
-                        attempts.add(Triple(provider, model, key))
+                        // Troca automática estilo Hermes/OpenCode: cadeia curada de
+                        // modelos de chat, decisão pelo código HTTP, modelo que
+                        // falhou fica de molho (cooldown) e é pulado. Teto de
+                        // 4 modelos por mensagem. Manual não troca.
+                        val chain = mutableListOf<Triple<Provider, String, String>>()
+                        chain.add(Triple(provider, model, key))
                         if (Providers.autoFree(app)) {
-                            val freeHere = Providers.freeModels(app, provider)
-                            // Sem modelo marcado grátis (ex.: Gemini), usa os
-                            // modelos leves conhecidos da lista da própria chave.
-                            val fallbackHere = freeHere.ifEmpty {
-                                Providers.knownModels(app, provider)
-                                    .filter { (it.contains("flash", true) || it.contains("lite", true) || it.contains("mini", true)) &&
-                                        !listOf("tts", "image", "audio", "embedding", "live", "imagen", "veo")
-                                            .any { bad -> it.contains(bad, true) } }
-                            }
-                            fallbackHere
+                            ModelFallback.chain(provider, Providers.knownModels(app, provider))
                                 .filter { it != model }
-                                .forEach { attempts.add(Triple(provider, it, key)) }
+                                .forEach { chain.add(Triple(provider, it, key)) }
                             Providers.all.filter { it.id != provider.id }.forEach { other ->
                                 val otherKey = Providers.keyFor(app, other)
                                 if (!otherKey.isNullOrBlank()) {
-                                    val free = Providers.freeModels(app, other)
-                                    // Sem lista grátis conhecida, só o modelo padrão do
-                                    // provedor (planos free-tier), nunca a lista inteira.
-                                    (free.ifEmpty { listOf(other.model) })
-                                        .forEach { attempts.add(Triple(other, it, otherKey)) }
+                                    ModelFallback.chain(other, Providers.knownModels(app, other))
+                                        .forEach { chain.add(Triple(other, it, otherKey)) }
                                 }
                             }
                         }
-                        val limited = attempts
-                            .filter { (it.first.id to it.second) !in failedAttempts }
+                        val candidates = chain
                             .distinctBy { it.first.id to it.second }
-                            .take(6)
+                            .filter { (it.first.id to it.second) !in failedAttempts }
+                            .filter { !ModelFallback.inCooldown(app, it.first.id, it.second) }
+                            .ifEmpty { chain.distinctBy { it.first.id to it.second }.take(1) }
+                            .take(ModelFallback.MAX_MODELS_PER_MESSAGE)
                         var result: String? = null
                         var lastError: Exception? = null
-                        for ((attemptProvider, attemptModel, attemptKey) in limited) {
-                            try {
-                                if (attemptProvider != provider || attemptModel != model) {
-                                    info = "Trocando para ${attemptProvider.name} • $attemptModel..."
+                        var answeredBy: Triple<Provider, String, String>? = null
+                        for (candidate in candidates) {
+                            val (attemptProvider, attemptModel, attemptKey) = candidate
+                            var retriedSame = false
+                            while (true) {
+                                try {
+                                    if (candidate != candidates.first()) {
+                                        info = "Trocando para ${attemptProvider.name} • $attemptModel..."
+                                    }
+                                    result = OpenRouterClient.sendMessage(
+                                        attemptKey, attemptModel, history, systemPrompt, attemptProvider.url
+                                    )
+                                    answeredBy = candidate
+                                    ModelFallback.clearCooldown(app, attemptProvider.id, attemptModel)
+                                    break
+                                } catch (e: kotlinx.coroutines.CancellationException) {
+                                    throw e
+                                } catch (e: ProviderException) {
+                                    lastError = e
+                                    when (ModelFallback.decide(e, retriedSame)) {
+                                        FallbackAction.RETRY_SAME -> retriedSame = true
+                                        FallbackAction.SWITCH -> {
+                                            ModelFallback.markCooldown(app, attemptProvider.id, attemptModel, e)
+                                            failedAttempts.add(attemptProvider.id to attemptModel)
+                                            break
+                                        }
+                                        FallbackAction.STOP -> throw e
+                                    }
                                 }
-                                result = OpenRouterClient.sendMessage(
-                                    attemptKey, attemptModel, history, systemPrompt, attemptProvider.url
-                                )
-                                if (result.isNullOrBlank()) {
-                                    throw IllegalStateException("O provedor retornou erro: resposta vazia.")
-                                }
-                                break
-                            } catch (e: kotlinx.coroutines.CancellationException) {
-                                throw e
-                            } catch (e: Exception) {
-                                lastError = e
-                                failedAttempts.add(attemptProvider.id to attemptModel)
-                                val exact = "Não consegui concluir: " + (e.message ?: "")
-                                val switchable =
-                                    exact.startsWith("Não consegui concluir: O provedor retornou erro") ||
-                                    exact.contains("Limite de solicitações atingido") ||
-                                    exact.contains("sobrecarregado") ||
-                                    exact.contains("Chave do provedor inválida") ||
-                                    exact.contains("saldo ou limite") ||
-                                    exact.contains("sem conexão", ignoreCase = true) ||
-                                    exact.contains("resposta vazia") ||
-                                    exact.contains("Modelo não encontrado") ||
-                                    exact.contains("recusou o pedido") ||
-                                    exact.contains("timeout", ignoreCase = true)
-                                if (!switchable) throw e
                             }
+                            if (result != null) break
+                        }
+                        if (answeredBy != null && answeredBy != candidates.first()) {
+                            info = "Respondido por ${answeredBy.first.name} • ${answeredBy.second}"
                         }
                         result ?: throw (lastError ?: IllegalStateException("O provedor retornou erro."))
                     }

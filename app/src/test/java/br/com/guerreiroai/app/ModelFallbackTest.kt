@@ -1,0 +1,60 @@
+package br.com.guerreiroai.app
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ModelFallbackTest {
+    private fun http(code: Int) =
+        ProviderException(code, ProviderException.Kind.HTTP, null, "erro $code")
+
+    @Test
+    fun `limite chave e modelo ausente trocam na hora`() {
+        listOf(429, 401, 403, 404, 410, 402, 400).forEach {
+            assertEquals(FallbackAction.SWITCH, ModelFallback.decide(http(it), false))
+        }
+    }
+
+    @Test
+    fun `sobrecarga tenta o mesmo uma vez e depois troca`() {
+        assertEquals(FallbackAction.RETRY_SAME, ModelFallback.decide(http(503), false))
+        assertEquals(FallbackAction.SWITCH, ModelFallback.decide(http(503), true))
+        val timeout = ProviderException(null, ProviderException.Kind.TIMEOUT, null, "timeout")
+        assertEquals(FallbackAction.RETRY_SAME, ModelFallback.decide(timeout, false))
+        assertEquals(FallbackAction.SWITCH, ModelFallback.decide(timeout, true))
+        val empty = ProviderException(200, ProviderException.Kind.EMPTY, null, "vazio")
+        assertEquals(FallbackAction.RETRY_SAME, ModelFallback.decide(empty, false))
+    }
+
+    @Test
+    fun `erro desconhecido para e mostra`() {
+        assertEquals(FallbackAction.STOP, ModelFallback.decide(http(418), false))
+    }
+
+    @Test
+    fun `cooldown respeita tipo e retry-after`() {
+        assertTrue(ModelFallback.cooldownMillis(http(404)) > ModelFallback.cooldownMillis(http(429)))
+        val comRetry = ProviderException(429, ProviderException.Kind.HTTP, 120, "limite")
+        assertEquals(120_000L, ModelFallback.cooldownMillis(comRetry))
+        assertEquals(5 * 60_000L, ModelFallback.cooldownMillis(http(429)))
+    }
+
+    @Test
+    fun `filtro de chat exclui voz imagem e preview`() {
+        assertTrue(ModelFallback.isChatModel("gemini-2.5-flash"))
+        assertFalse(ModelFallback.isChatModel("models/gemini-2.5-flash-preview-tts"))
+        assertFalse(ModelFallback.isChatModel("gemini-2.0-flash-preview-image-generation"))
+        assertFalse(ModelFallback.isChatModel("text-embedding-004"))
+        assertFalse(ModelFallback.isChatModel("gemini-live-2.5-flash"))
+    }
+
+    @Test
+    fun `cadeia do gemini e curada e so chat`() {
+        val gemini = Providers.all.first { it.id == "gemini" }
+        val chain = ModelFallback.chain(gemini, listOf("gemini-2.5-flash-preview-tts", "outro-modelo"))
+        assertEquals("gemini-flash-latest", chain.first())
+        assertTrue(chain.all { ModelFallback.isChatModel(it) })
+        assertFalse(chain.contains("outro-modelo"))
+    }
+}

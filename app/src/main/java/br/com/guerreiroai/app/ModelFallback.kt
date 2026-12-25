@@ -1,0 +1,106 @@
+package br.com.guerreiroai.app
+
+import android.content.Context
+
+/** Erro estruturado do provedor: a decisão de trocar usa o código, nunca o texto. */
+class ProviderException(
+    val httpCode: Int?,
+    val kind: Kind,
+    val retryAfterSeconds: Long? = null,
+    message: String
+) : Exception(message) {
+    enum class Kind { HTTP, NETWORK, TIMEOUT, EMPTY, INVALID }
+}
+
+enum class FallbackAction { RETRY_SAME, SWITCH, STOP }
+
+/**
+ * Troca automática de modelo no estilo Hermes/OpenCode:
+ * cadeia ordenada e curada de modelos de chat, erro pelo código HTTP,
+ * modelo que falhou fica de molho (cooldown) e é pulado nas próximas.
+ */
+object ModelFallback {
+    const val MAX_MODELS_PER_MESSAGE = 4
+
+    /** Cadeia curada por provedor: só modelos de CHAT, grátis/free-tier primeiro. */
+    private val chains = mapOf(
+        "openrouter" to listOf("openrouter/free"),
+        "gemini" to listOf("gemini-flash-latest", "gemini-2.5-flash", "gemini-2.5-flash-lite"),
+        "groq" to listOf("openai/gpt-oss-20b", "llama-3.3-70b-versatile", "llama-3.1-8b-instant"),
+        "nvidia" to listOf("google/gemma-3-12b-it", "meta/llama-3.1-8b-instruct"),
+        "sambanova" to listOf("gpt-oss-120b", "Meta-Llama-3.3-70B-Instruct"),
+        "cohere" to listOf("command-a-03-2025", "command-r7b-12-2024"),
+        "cerebras" to listOf("gpt-oss-120b", "llama-3.3-70b"),
+        "mistral" to listOf("mistral-small-latest", "open-mistral-nemo"),
+        "hf" to listOf("openai/gpt-oss-20b"),
+        "zai" to listOf("glm-4.5-flash")
+    )
+
+    private val nonChat = listOf(
+        "tts", "image", "audio", "embedding", "embed", "live", "imagen", "veo",
+        "whisper", "moderation", "rerank", "speech", "vision-encoder"
+    )
+
+    /** Modelo de chat de verdade: fora voz/imagem/embedding e preview instável. */
+    fun isChatModel(modelId: String): Boolean {
+        val id = modelId.lowercase()
+        if (nonChat.any { id.contains(it) }) return false
+        if (id.contains("preview") || id.contains("-exp")) return false
+        return true
+    }
+
+    /**
+     * Cadeia do provedor: curada primeiro; no OpenRouter entram também os
+     * marcados `:free` da lista conhecida (filtrados para chat), sem varrer tudo.
+     */
+    fun chain(provider: Provider, known: List<String>): List<String> {
+        val curated = chains[provider.id] ?: listOf(provider.model)
+        val extra = if (provider.id == "openrouter") {
+            known.filter { Providers.isFree(it) && isChatModel(it) }.take(3)
+        } else emptyList()
+        return (curated + extra).filter { isChatModel(it) }.distinct()
+    }
+
+    /**
+     * Política por código (estilo Hermes):
+     * 429/401/403/404/410/402 troca na hora; 5xx/timeout/rede/vazio tenta
+     * 1x o mesmo e troca na 2ª falha; 400 troca de modelo (não repete o pedido
+     * no mesmo); resto para e mostra o erro.
+     */
+    fun decide(error: ProviderException, alreadyRetriedSame: Boolean): FallbackAction {
+        val code = error.httpCode
+        return when {
+            code in listOf(429, 401, 403, 404, 410, 402, 400) -> FallbackAction.SWITCH
+            code != null && code in 500..599 ->
+                if (alreadyRetriedSame) FallbackAction.SWITCH else FallbackAction.RETRY_SAME
+            error.kind != ProviderException.Kind.HTTP ->
+                if (alreadyRetriedSame) FallbackAction.SWITCH else FallbackAction.RETRY_SAME
+            else -> FallbackAction.STOP
+        }
+    }
+
+    /** Tempo de molho por tipo de falha. 404/410 sai de rotação por 30 dias. */
+    fun cooldownMillis(error: ProviderException): Long = when (error.httpCode) {
+        404, 410 -> 30L * 24 * 60 * 60 * 1000
+        429 -> (error.retryAfterSeconds?.times(1000) ?: 5 * 60_000L).coerceIn(10_000L, 60 * 60_000L)
+        401, 403, 402 -> 10 * 60_000L
+        400 -> 60_000L
+        else -> 60_000L
+    }
+
+    private fun prefs(c: Context) = c.getSharedPreferences("guerreiro_cooldown", Context.MODE_PRIVATE)
+    private fun key(providerId: String, model: String) = "$providerId:$model"
+
+    fun markCooldown(c: Context, providerId: String, model: String, error: ProviderException) {
+        prefs(c).edit()
+            .putLong(key(providerId, model), System.currentTimeMillis() + cooldownMillis(error))
+            .apply()
+    }
+
+    fun inCooldown(c: Context, providerId: String, model: String, now: Long = System.currentTimeMillis()): Boolean =
+        prefs(c).getLong(key(providerId, model), 0L) > now
+
+    fun clearCooldown(c: Context, providerId: String, model: String) {
+        prefs(c).edit().remove(key(providerId, model)).apply()
+    }
+}
