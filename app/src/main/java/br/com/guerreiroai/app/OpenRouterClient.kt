@@ -42,8 +42,14 @@ object OpenRouterClient {
                     return@withContext request(apiKey, body, "$baseUrl/chat/completions")
                 } catch (e: IllegalStateException) {
                     lastError = e
-                    // Só troca de modelo sozinho no 503 (provedor sobrecarregado).
-                    if (e.message?.contains("503") != true) throw e
+                    // Só troca de modelo sozinho na mensagem de sobrecarga do provedor,
+                    // seja qual for o número do erro (503 hoje, pode mudar).
+                    val msg = e.message.orEmpty().lowercase()
+                    val overloaded = listOf(
+                        "sobrecarregado", "overloaded", "high demand", "unavailable",
+                        "try again later", "temporarily"
+                    ).any { msg.contains(it) }
+                    if (!overloaded) throw e
                 }
             }
             throw lastError ?: IllegalStateException("Falha ao falar com o provedor.")
