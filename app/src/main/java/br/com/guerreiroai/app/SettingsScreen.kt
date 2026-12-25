@@ -74,111 +74,10 @@ internal fun SettingsScreen(
         }
         item { ProvidersCard { onKeyStateChanged(true) } }
         item {
-            SettingsCard(title = if (saved) "🔑 OpenRouter ✓" else "🔑 OpenRouter", subtitle = "Sua chave é guardada neste aparelho usando o Android Keystore.") {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(7.dp).background(if (saved) Neon else TextMuted, CircleShape))
-                    Spacer(Modifier.width(8.dp))
-                    Text(if (saved) "Chave salva neste celular" else "Nenhuma chave salva", color = if (saved) Neon else TextMuted, fontSize = 12.sp)
-                }
-                Spacer(Modifier.height(10.dp))
-                BasicTextField(
-                    value = keyText,
-                    onValueChange = { keyText = it },
-                    modifier = Modifier.fillMaxWidth().background(Bg, RoundedCornerShape(10.dp)).border(1.dp, Border, RoundedCornerShape(10.dp)).padding(13.dp),
-                    textStyle = TextStyle(color = TextMain, fontSize = 13.sp),
-                    singleLine = true,
-                    visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
-                    decorationBox = { inner ->
-                        Box {
-                            if (keyText.isEmpty()) Text(if (saved) "Cole uma nova chave para substituir" else "sk-or-v1-...", color = TextMuted, fontSize = 13.sp)
-                            inner()
-                        }
-                    }
-                )
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = { showKey = !showKey }) {
-                        Icon(if (showKey) Icons.Default.VisibilityOff else Icons.Default.Visibility, contentDescription = null, tint = TextMuted)
-                        Spacer(Modifier.width(5.dp))
-                        Text(if (showKey) "Ocultar" else "Mostrar", color = TextMuted)
-                    }
-                    Spacer(Modifier.weight(1f))
-                    OutlinedButton(onClick = {
-                        SecureKeyStore.delete(context); keyText = ""; saved = false; onKeyStateChanged(false); status = "Chave removida deste aparelho."
-                    }) {
-                        Icon(Icons.Default.DeleteOutline, contentDescription = null, tint = TextMuted)
-                        Text(" Remover", color = TextMuted)
-                    }
-                }
-                Button(
-                    onClick = {
-                        try {
-                            SecureKeyStore.save(context, keyText)
-                            keyText = ""
-                            saved = true
-                            onKeyStateChanged(true)
-                            status = "Chave criptografada e salva neste celular."
-                        } catch (e: Exception) { status = e.message ?: "Não foi possível salvar a chave." }
-                    },
-                    enabled = keyText.isNotBlank(),
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = ButtonDefaults.buttonColors(containerColor = Neon, contentColor = Bg)
-                ) { Text("Salvar chave", fontWeight = FontWeight.Bold) }
-                OutlinedButton(
-                    onClick = {
-                        val key = SecureKeyStore.read(context)
-                        if (key.isNullOrBlank()) status = "Salve a chave antes de testar."
-                        else {
-                            testing = true; status = "Testando conexão..."
-                            scope.launch {
-                                try {
-                                    val result = OpenRouterClient.testConnection(key)
-                                    status = "Conexão funcionando. Resposta: $result"
-                                } catch (e: Exception) {
-                                    status = e.message ?: "Falha ao testar a conexão."
-                                } finally { testing = false }
-                            }
-                        }
-                    },
-                    enabled = saved && !testing,
-                    modifier = Modifier.fillMaxWidth(),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, Border)
-                ) {
-                    Icon(Icons.Default.CheckCircle, contentDescription = null, tint = Neon)
-                    Spacer(Modifier.width(8.dp))
-                    Text(if (testing) "Testando..." else "Testar conexão", color = Neon)
-                }
-                if (status.isNotBlank()) Text(status, color = TextMuted, fontSize = 12.sp, lineHeight = 18.sp)
-                Text("A chave não é sincronizada com o outro celular nesta versão inicial. Não compartilhe o APK com sua chave salva.", color = Color(0xFFFFC878), fontSize = 11.sp, lineHeight = 16.sp)
-            }
-        }
-        item {
             MemoryCard()
         }
         item {
             TerminalCard()
-        }
-        item {
-            SettingsCard(title = "🤖 Modelo de IA", subtitle = "Você pode deixar o Guerreiro escolher um modelo gratuito ou informar um modelo manual.") {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Switch(checked = autoModel, onCheckedChange = onAutoModelChange)
-                    Spacer(Modifier.width(10.dp))
-                    Column {
-                        Text("Escolha automática", color = TextMain, fontWeight = FontWeight.Medium)
-                        Text("Usa openrouter/free", color = TextMuted, fontSize = 11.sp)
-                    }
-                }
-                if (!autoModel) {
-                    Spacer(Modifier.height(8.dp))
-                    Text("Identificador do modelo", color = TextMuted, fontSize = 12.sp)
-                    BasicTextField(
-                        value = manualModel,
-                        onValueChange = onManualModelChange,
-                        modifier = Modifier.fillMaxWidth().background(Bg, RoundedCornerShape(10.dp)).border(1.dp, Border, RoundedCornerShape(10.dp)).padding(12.dp),
-                        textStyle = TextStyle(color = TextMain, fontSize = 13.sp),
-                        singleLine = true
-                    )
-                }
-            }
         }
         item {
             UpdateCard()
@@ -385,7 +284,7 @@ private fun ProvidersCard(onChanged: () -> Unit) {
             textStyle = TextStyle(color = TextMain))
         Button({ Providers.saveKey(context, key); key = ""; status = "Chave salva."; onChanged() },
             enabled = key.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text("Salvar chave") }
-        if (current.id != "openrouter") {
+        run {
             Text("Modelo: $model", color = TextMain)
             TextButton({
                 status = "Buscando modelos..."
