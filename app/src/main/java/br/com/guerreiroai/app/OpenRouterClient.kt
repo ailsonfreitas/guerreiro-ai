@@ -103,7 +103,12 @@ object OpenRouterClient {
                 ?.optJSONObject("message")
                 ?.optString("content")
                 .orEmpty()
-            content.ifBlank { "O modelo respondeu sem conteúdo de texto." }
+            // Alguns modelos vazam o raciocínio interno em <thought>...</thought>.
+            val clean = content
+                .replace(Regex("(?s)<thought>.*?</thought>"), "")
+                .replace(Regex("(?s)<think>.*?</think>"), "")
+                .trim()
+            clean.ifBlank { "O modelo respondeu sem conteúdo de texto." }
         } finally {
             connection.disconnect()
         }
