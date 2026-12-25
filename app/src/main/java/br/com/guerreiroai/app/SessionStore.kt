@@ -2,10 +2,12 @@ package br.com.guerreiroai.app
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.net.Uri
+import java.io.File
 import org.json.JSONArray
 import org.json.JSONObject
 
-data class StoredMessage(val role: String, val text: String)
+data class StoredMessage(val role: String, val text: String, val image: String? = null)
 
 data class Session(
     val id: Long,
@@ -73,7 +75,8 @@ object SessionStore {
                         val m = msgs.optJSONObject(j)
                         StoredMessage(
                             m?.optString("role", "user") ?: "user",
-                            m?.optString("text", "") ?: ""
+                            m?.optString("text", "") ?: "",
+                            m?.optString("image", "")?.ifBlank { null }
                         )
                     }
                 )
@@ -85,17 +88,29 @@ object SessionStore {
         }
     }
 
+    /** Aviso para a tela quando sessões foram restauradas do backup. */
+    var lastRestoreNotice: String? = null
+        private set
+
     fun load(context: Context): MutableList<Session> {
         val prefs = prefs(context)
-        val stored = prefs.getString(KEY, null) ?: return mutableListOf()
-        val parsed = parse(stored)
-        if (parsed == null) {
-            // Não destruir: guarda o bruto e volta vazio sem tocar no original.
-            preserveUnreadable(prefs, stored)
-            return mutableListOf()
+        val stored = prefs.getString(KEY, null)
+        val parsed = stored?.let { parse(it) }
+        if (parsed != null && parsed.first.isNotEmpty()) {
+            if (!parsed.second) preserveUnreadable(prefs, stored!!)
+            return parsed.first
         }
-        if (!parsed.second) preserveUnreadable(prefs, stored)
-        return parsed.first
+        if (stored != null && parsed == null) preserveUnreadable(prefs, stored)
+        // Leitura normal falhou ou veio vazia: tenta o backup preservado,
+        // sem apagar o original (o backup continua guardado).
+        val backup = prefs.getString(BACKUP_KEY, null)
+        val restored = backup?.let { parse(it) }?.first
+        if (!restored.isNullOrEmpty()) {
+            prefs.edit().putString(KEY, backup).apply()
+            lastRestoreNotice = "Suas sessões foram restauradas do backup guardado neste aparelho."
+            return restored
+        }
+        return parsed?.first ?: mutableListOf()
     }
 
     fun save(context: Context, sessions: List<Session>) {
@@ -108,7 +123,9 @@ object SessionStore {
         trimToLimit(sessions).forEach { session ->
             val msgs = JSONArray()
             session.messages.forEach { m ->
-                msgs.put(JSONObject().put("role", m.role).put("text", m.text))
+                val obj = JSONObject().put("role", m.role).put("text", m.text)
+                m.image?.let { obj.put("image", it) }
+                msgs.put(obj)
             }
             array.put(
                 JSONObject()
@@ -120,5 +137,51 @@ object SessionStore {
             )
         }
         prefs.edit().putString(KEY, SecureKeyStore.encryptText(array.toString())).apply()
+    }
+}
+
+/** Fotos da conversa copiadas para dentro do app, para sobreviver ao seletor. */
+object SessionImages {
+    private fun dir(context: Context) = File(context.filesDir, "session_images").apply { mkdirs() }
+
+    /** Nome de arquivo seguro a partir do tipo da imagem. */
+    internal fun fileName(now: Long, mime: String?): String =
+        "img_$now." + when (mime) {
+            "image/png" -> "png"
+            "image/webp" -> "webp"
+            "image/gif" -> "gif"
+            else -> "jpg"
+        }
+
+    /** Copia a imagem escolhida para o armazenamento interno; null se falhar. */
+    fun copyIn(context: Context, uri: Uri): String? = runCatching {
+        val name = fileName(System.currentTimeMillis(), context.contentResolver.getType(uri))
+        val target = File(dir(context), name)
+        context.contentResolver.openInputStream(uri)!!.use { input ->
+            target.outputStream().use { input.copyTo(it) }
+        }
+        name
+    }.getOrNull()
+
+    fun uriFor(context: Context, name: String?): Uri? {
+        if (name.isNullOrBlank()) return null
+        val file = File(dir(context), File(name).name)
+        return if (file.exists()) Uri.fromFile(file) else null
+    }
+
+    /** Nome guardado a partir da URI interna; null para URI externa. */
+    internal fun nameFromPath(path: String?): String? =
+        path?.takeIf { it.contains("/session_images/") }?.substringAfterLast('/')
+
+    fun delete(context: Context, names: Collection<String?>) {
+        names.filterNotNull().forEach { runCatching { File(dir(context), File(it).name).delete() } }
+    }
+
+    /** Apaga fotos que nenhuma sessão referencia mais. */
+    fun cleanOrphans(context: Context, sessions: List<Session>) {
+        val used = sessions.flatMap { it.messages }.mapNotNull { it.image }.toSet()
+        runCatching {
+            dir(context).listFiles()?.forEach { if (it.name !in used) it.delete() }
+        }
     }
 }

@@ -46,6 +46,7 @@ import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Home
@@ -145,12 +146,27 @@ private fun GuerreiroApp() {
     var input by rememberSaveable { mutableStateOf("") }
     var busy by Agente.busy
     var showBrowser by remember { mutableStateOf(false) }
-    var info by remember { mutableStateOf("") }
+    var info by remember {
+        mutableStateOf(
+            listOfNotNull(SessionStore.lastRestoreNotice, AgentStore.lastRestoreNotice)
+                .joinToString(" ")
+        )
+    }
     var apiKeyPresent by remember { mutableStateOf(Providers.key(context) != null) }
     var autoModel by rememberSaveable { mutableStateOf(true) }
     var manualModel by rememberSaveable { mutableStateOf("openrouter/free") }
-    val sessions = remember { mutableStateListOf<Session>().apply { addAll(SessionStore.load(context)) } }
+    val sessions = remember {
+        mutableStateListOf<Session>().apply {
+            addAll(SessionStore.load(context))
+            SessionImages.cleanOrphans(context, this)
+        }
+    }
     val agents = remember { mutableStateListOf<Agent>().apply { addAll(AgentStore.load(context)) } }
+    LaunchedEffect(Unit) {
+        val notice = listOfNotNull(SessionStore.lastRestoreNotice, AgentStore.lastRestoreNotice)
+            .joinToString(" ")
+        if (notice.isNotBlank()) info = notice
+    }
     var currentAgentId by remember {
         mutableStateOf(
             AgentStore.currentId(context).takeIf { id -> agents.any { it.id == id } } ?: 0L
@@ -166,13 +182,14 @@ private fun GuerreiroApp() {
     var showNewAgent by remember { mutableStateOf(false) }
     var pendingImage by remember { mutableStateOf<Uri?>(null) }
     var pendingDeleteAgent by remember { mutableStateOf<Agent?>(null) }
+    var editingAgent by remember { mutableStateOf<Agent?>(null) }
     var showModelPicker by remember { mutableStateOf(false) }
     var modelLabel by remember { mutableStateOf(Providers.effectiveModel(context)) }
     val currentAgent = agents.firstOrNull { it.id == currentAgentId } ?: AgentStore.principal
     val messages = remember {
         mutableStateListOf<UiMessage>().apply {
             sessions.firstOrNull { it.id == currentId }
-                ?.messages?.forEach { add(UiMessage(it.role, it.text)) }
+                ?.messages?.forEach { add(UiMessage(it.role, it.text, SessionImages.uriFor(context, it.image))) }
         }
     }
 
@@ -192,12 +209,12 @@ private fun GuerreiroApp() {
         }
         if (existing == null) {
             sessions.add(0, Session(currentId, currentAgentId, title, now,
-                messages.map { StoredMessage(it.role, it.text) }.toMutableList()))
+                messages.map { StoredMessage(it.role, it.text, SessionImages.nameFromPath(it.imageUri?.path)) }.toMutableList()))
         } else {
             existing.title = title
             existing.updatedAt = now
             existing.messages.clear()
-            existing.messages.addAll(messages.map { StoredMessage(it.role, it.text) })
+            existing.messages.addAll(messages.map { StoredMessage(it.role, it.text, SessionImages.nameFromPath(it.imageUri?.path)) })
             sessions.sortByDescending { it.updatedAt }
         }
         SessionStore.save(context, sessions)
@@ -220,7 +237,7 @@ private fun GuerreiroApp() {
         persist()
         currentId = session.id
         messages.clear()
-        session.messages.forEach { messages.add(UiMessage(it.role, it.text)) }
+        session.messages.forEach { messages.add(UiMessage(it.role, it.text, SessionImages.uriFor(context, it.image))) }
         screen = "chat"
     }
 
@@ -228,6 +245,7 @@ private fun GuerreiroApp() {
         if (busy) { info = "Aguarde a resposta terminar para apagar a sessão."; return }
         val agentName = agents.firstOrNull { it.id == session.agentId }?.name ?: currentAgent.name
         MemoryVault.deleteSessionNote(context, agentName, session)
+        SessionImages.delete(context, session.messages.map { it.image })
         sessions.remove(session)
         SessionStore.save(context, sessions)
         if (session.id == currentId) {
@@ -244,7 +262,7 @@ private fun GuerreiroApp() {
         val latest = sessions.firstOrNull { it.agentId == agent.id }
         currentId = latest?.id ?: newId()
         messages.clear()
-        latest?.messages?.forEach { messages.add(UiMessage(it.role, it.text)) }
+        latest?.messages?.forEach { messages.add(UiMessage(it.role, it.text, SessionImages.uriFor(context, it.image))) }
         screen = "chat"
     }
 
@@ -254,7 +272,11 @@ private fun GuerreiroApp() {
         if (text.isEmpty() || busy) return
         pendingImage = null
         input = ""
-        messages.add(UiMessage("user", text, image))
+        // Copia a foto para dentro do app: a URI do seletor pode expirar.
+        val savedImage = image?.let { uri ->
+            SessionImages.copyIn(context, uri)?.let { SessionImages.uriFor(context, it) } ?: uri
+        }
+        messages.add(UiMessage("user", text, savedImage))
         persist()
         val key = Providers.key(context)
         if (key.isNullOrBlank()) {
@@ -569,6 +591,69 @@ private fun GuerreiroApp() {
                 textContentColor = TextMuted
             )
         }
+
+        editingAgent?.let { agent ->
+            var editName by remember(agent.id) { mutableStateOf(agent.name) }
+            var editInstruction by remember(agent.id) { mutableStateOf(agent.instruction) }
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = { editingAgent = null },
+                title = { Text("Editar agente") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        BasicTextField(
+                            value = editName,
+                            onValueChange = { editName = it },
+                            modifier = Modifier.fillMaxWidth().background(Panel2, RoundedCornerShape(10.dp))
+                                .border(1.dp, Border, RoundedCornerShape(10.dp)).padding(12.dp),
+                            textStyle = TextStyle(color = TextMain, fontSize = 14.sp),
+                            singleLine = true,
+                            decorationBox = { inner ->
+                                Box {
+                                    if (editName.isEmpty()) Text("Nome do agente", color = TextMuted, fontSize = 14.sp)
+                                    inner()
+                                }
+                            }
+                        )
+                        BasicTextField(
+                            value = editInstruction,
+                            onValueChange = { editInstruction = it },
+                            modifier = Modifier.fillMaxWidth().height(110.dp).background(Panel2, RoundedCornerShape(10.dp))
+                                .border(1.dp, Border, RoundedCornerShape(10.dp)).padding(12.dp),
+                            textStyle = TextStyle(color = TextMain, fontSize = 14.sp, lineHeight = 20.sp),
+                            decorationBox = { inner ->
+                                Box {
+                                    if (editInstruction.isEmpty()) {
+                                        Text("Como ele deve se comportar?", color = TextMuted, fontSize = 14.sp)
+                                    }
+                                    inner()
+                                }
+                            }
+                        )
+                    }
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            val updated = agent.copy(
+                                name = editName.trim().ifBlank { agent.name },
+                                instruction = editInstruction.trim().ifBlank { agent.instruction }
+                            )
+                            val index = agents.indexOfFirst { it.id == agent.id }
+                            if (index >= 0) agents[index] = updated
+                            AgentStore.save(context, agents)
+                            editingAgent = null
+                            info = "Agente atualizado."
+                        }
+                    ) { Text("Salvar", color = Neon, fontWeight = FontWeight.Bold) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { editingAgent = null }) { Text("Cancelar") }
+                },
+                containerColor = Panel,
+                titleContentColor = TextMain,
+                textContentColor = TextMuted
+            )
+        }
         Agente.approval.value?.let { request ->
             androidx.compose.material3.AlertDialog(
                 onDismissRequest = {},
@@ -608,6 +693,7 @@ private fun GuerreiroApp() {
                         else {
                             sessions.filter { it.agentId == agent.id }.forEach {
                                 MemoryVault.deleteSessionNote(context, agent.name, it)
+                                SessionImages.delete(context, it.messages.map { m -> m.image })
                             }
                             agents.remove(agent)
                             AgentStore.save(context, agents)
@@ -620,7 +706,7 @@ private fun GuerreiroApp() {
                                 AgentStore.saveCurrentId(context, 0L)
                                 val latest = sessions.firstOrNull { it.agentId == 0L }
                                 currentId = latest?.id ?: newId()
-                                latest?.messages?.forEach { messages.add(UiMessage(it.role, it.text)) }
+                                latest?.messages?.forEach { messages.add(UiMessage(it.role, it.text, SessionImages.uriFor(context, it.image))) }
                                 screen = "chat"
                             }
                         }
@@ -720,6 +806,9 @@ private fun GuerreiroApp() {
                             WarriorAvatar(30)
                             Spacer(Modifier.width(12.dp))
                             Text(agent.name, color = TextMain, fontSize = 16.sp, fontWeight = FontWeight.Medium, maxLines = 1, modifier = Modifier.weight(1f))
+                            IconButton(onClick = { editingAgent = agent }, modifier = Modifier.size(32.dp)) {
+                                Icon(Icons.Default.Edit, contentDescription = "Editar agente", tint = TextMuted, modifier = Modifier.size(18.dp))
+                            }
                             if (agent.id != 0L) {
                                 IconButton(onClick = { pendingDeleteAgent = agent }, modifier = Modifier.size(32.dp)) {
                                     Icon(Icons.Default.DeleteOutline, contentDescription = "Excluir agente", tint = TextMuted, modifier = Modifier.size(18.dp))

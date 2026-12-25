@@ -56,3 +56,18 @@ class StoresTest {
         assertEquals("2 agentes", plural(2, "agente", "agentes"))
     }
 }
+
+class SessionImagesTest {
+    @org.junit.Test
+    fun `nome de arquivo por tipo e caminho interno`() {
+        org.junit.Assert.assertEquals("img_5.jpg", SessionImages.fileName(5L, "image/jpeg"))
+        org.junit.Assert.assertEquals("img_5.png", SessionImages.fileName(5L, "image/png"))
+        org.junit.Assert.assertEquals("img_5.jpg", SessionImages.fileName(5L, null))
+        org.junit.Assert.assertEquals(
+            "img_5.jpg",
+            SessionImages.nameFromPath("/data/user/0/app/files/session_images/img_5.jpg")
+        )
+        org.junit.Assert.assertNull(SessionImages.nameFromPath("/storage/emulated/0/DCIM/foto.jpg"))
+        org.junit.Assert.assertNull(SessionImages.nameFromPath(null))
+    }
+}

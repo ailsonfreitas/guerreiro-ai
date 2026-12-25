@@ -46,22 +46,42 @@ object AgentStore {
     private fun prefs(context: Context): SharedPreferences =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
+    /** Aviso para a tela quando agentes foram restaurados do backup. */
+    var lastRestoreNotice: String? = null
+        private set
+
+    private fun parse(stored: String): MutableList<Agent>? = try {
+        val array = JSONArray(SecureKeyStore.decryptText(stored) ?: stored)
+        ensurePrincipal(List(array.length()) { i ->
+            val obj = array.getJSONObject(i)
+            Agent(obj.getLong("id"), obj.optString("name", "Agente"), obj.optString("instruction", ""))
+        })
+    } catch (e: Exception) {
+        null
+    }
+
     fun load(context: Context): MutableList<Agent> {
         val prefs = prefs(context)
         val stored = prefs.getString(KEY, null)
-        val agents = if (stored == null) mutableListOf(principal) else try {
-            val array = JSONArray(SecureKeyStore.decryptText(stored) ?: stored)
-            ensurePrincipal(List(array.length()) { i ->
-                val obj = array.getJSONObject(i)
-                Agent(obj.getLong("id"), obj.optString("name", "Agente"), obj.optString("instruction", ""))
-            })
-        } catch (e: Exception) {
+        var agents = stored?.let { parse(it) }
+        if (stored != null && agents == null &&
+            prefs.getString(BACKUP_KEY, null) == null
+        ) {
             // Não destruir: preserva o bruto ilegível antes de qualquer save.
-            if (prefs.getString(BACKUP_KEY, null) == null) {
-                prefs.edit().putString(BACKUP_KEY, stored).commit()
-            }
-            mutableListOf(principal)
+            prefs.edit().putString(BACKUP_KEY, stored).commit()
         }
+        if (agents == null || agents.size <= 1) {
+            // Leitura falhou ou só sobrou o principal: tenta o backup,
+            // sem apagar o original guardado.
+            val backup = prefs.getString(BACKUP_KEY, null)
+            val restored = backup?.let { parse(it) }
+            if (restored != null && restored.size > (agents?.size ?: 0)) {
+                prefs.edit().putString(KEY, backup).apply()
+                lastRestoreNotice = "Seus agentes foram restaurados do backup guardado neste aparelho."
+                agents = restored
+            }
+        }
+        agents = agents ?: mutableListOf(principal)
         // Corrige na abertura um agente atual inválido/excluído.
         val current = prefs.getLong(CURRENT, principal.id)
         val fixed = fixCurrentId(agents, current)
