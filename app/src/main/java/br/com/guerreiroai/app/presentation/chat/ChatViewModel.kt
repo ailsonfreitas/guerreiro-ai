@@ -31,6 +31,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     var permission by mutableStateOf<Pair<String, String>?>(null); private set // id to title
 
     private var workJob: Job? = null
+    @Volatile private var idleSeen = false
     val contextPercent: Int get() =
         ((items.sumOf { it.text.length + it.detail.length } / 3) * 100 / 20_000).coerceIn(0, 100)
 
@@ -53,7 +54,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     fun pickModel(m: ModelInfo) {
         model = m
-        current?.let { s -> viewModelScope.launch { runCatching { repo.setModel(s.id, m) } } }
+        current?.let { s -> viewModelScope.launch { runCatching { repo.setModel(s.id, m) }.onFailure { notice = friendly(it) } } }
     }
 
     fun newSession() {
@@ -97,19 +98,44 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                         repo.events { ev -> viewModelScope.launch { onEvent(ev, session.id, streamId, streamed) } }
                     }
                 }
+                idleSeen = false
+                val baselineAssistant = items.filter { it.role == ItemRole.ASSISTANT }
+                    .joinToString("\n") { it.text }
+                val baselineCount = items.count { it.role == ItemRole.ASSISTANT }
+                val baselineErrors = items.count { it.role == ItemRole.SYSTEM }
                 repo.prompt(session.id, clean)
                 wake.cancel()
-                // Fallback: lê as mensagens até a resposta aparecer ou dar o tempo.
+                // O prompt V2 só é aceito na hora; a resposta vem depois.
+                // Busca as mensagens até responder, dar erro ou estourar o tempo.
                 val deadline = System.currentTimeMillis() + 180_000
+                var lastAssistant = ""
+                var stablePolls = 0
+                var lastError: Throwable? = null
+                var answered = false
                 while (System.currentTimeMillis() < deadline) {
                     delay(2_500)
-                    val remote = runCatching { repo.remoteItems(session.id) }.getOrNull()
-                    if (remote != null && remote.any { it.role == ItemRole.ASSISTANT && it.text.isNotBlank() }) {
-                        val merged = mergeLocalCards(remote)
-                        if (merged != items) items = merged
-                        if (remote.none { it.running }) break
-                    } else if (streamed.isNotEmpty() && status == "Pensando...") break
+                    val remote = runCatching { repo.remoteItems(session.id) }
+                        .onFailure { lastError = it }.getOrNull() ?: continue
+                    val merged = mergeLocalCards(remote)
+                    val withUser = if (merged.any { it.role == ItemRole.USER && it.text == clean }) merged
+                        else merged + userItem
+                    if (withUser != items) items = withUser
+                    val sysError = remote.filter { it.role == ItemRole.SYSTEM }
+                        .drop(baselineErrors).lastOrNull()
+                    if (sysError != null) { notice = sysError.text; answered = true; break }
+                    val assistant = remote.filter { it.role == ItemRole.ASSISTANT }
+                        .joinToString("\n") { it.text }
+                    if (assistant.isNotBlank() && remote.none { it.running } &&
+                        (assistant != baselineAssistant ||
+                            remote.count { it.role == ItemRole.ASSISTANT } > baselineCount)) {
+                        stablePolls = if (assistant == lastAssistant) stablePolls + 1 else 0
+                        lastAssistant = assistant
+                        if (idleSeen || stablePolls >= 1) { answered = true; break }
+                    }
                 }
+                if (!answered) notice = lastError?.let { friendly(it) }
+                    ?: "O motor aceitou a mensagem, mas não respondeu a tempo. " +
+                        "Ele pode estar acordando ou a chave do modelo pode estar errada. Tente de novo."
                 sse.cancel()
                 items = items.map { if (it.running) it.copy(running = false) else it }
                 current?.let { repo.saveLocal(it, items); sessions = repo.localSessions() }
@@ -143,7 +169,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 items = if (items.any { it.id == id }) items.map { if (it.id == id) card else it } else items + card
             }
             is Parse.Event.Permission -> permission = ev.permissionId to ev.title
-            is Parse.Event.Idle -> status = "Pensando..."
+            is Parse.Event.Idle -> { idleSeen = true; status = "Pensando..." }
             Parse.Event.Other -> Unit
         }
     }

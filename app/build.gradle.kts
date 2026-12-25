@@ -13,8 +13,8 @@ android {
         applicationId = "br.com.guerreiroai.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 100
-        versionName = "2.0.0-alpha.1"
+        versionCode = 101
+        versionName = "2.0.0-alpha.2"
     }
 
     buildFeatures {

@@ -65,14 +65,14 @@ class OpenCodeApi(private val baseUrl: () -> String, private val password: () ->
     suspend fun sessions(): List<SessionInfo> = Parse.sessions(request("/api/session"))
     suspend fun createSession(): SessionInfo =
         Parse.session(request("/api/session", "POST", JSONObject())) ?: throw ApiException(0, "O motor não devolveu a sessão.")
-    suspend fun messages(sessionId: String): String = request("/api/session/$sessionId/message")
+    suspend fun messages(sessionId: String): String = request("/api/session/$sessionId/message?order=asc&limit=200")
     suspend fun prompt(sessionId: String, text: String) {
         request("/api/session/$sessionId/prompt", "POST", JSONObject().put("text", text))
     }
     suspend fun interrupt(sessionId: String) { runCatching { request("/api/session/$sessionId/interrupt", "POST", JSONObject()) } }
     suspend fun setModel(sessionId: String, model: ModelInfo) {
         request("/api/session/$sessionId/model", "POST",
-            JSONObject().put("providerID", model.provider).put("modelID", model.id))
+            JSONObject().put("providerID", model.provider).put("modelID", model.id).put("id", model.id))
     }
     suspend fun permissionReply(sessionId: String, permissionId: String, allow: Boolean) {
         request("/api/session/$sessionId/permission/$permissionId/reply", "POST",
