@@ -16,11 +16,68 @@ import java.net.URL
 
 data class ChatTurn(val role: String, val content: String, val imageDataUrl: String? = null)
 
+/** Resposta separada: texto ao usuário x chamada de ferramenta estruturada. */
+data class ModelReply(val text: String, val action: Action? = null)
+
 object OpenRouterClient {
     private const val DEFAULT_BASE_URL = "https://openrouter.ai/api/v1"
     private const val SYSTEM_PROMPT = "Você é o GUERREIRO AI, um assistente pessoal inteligente, leal, adaptável e objetivo. Ajude a planejar e resolver tarefas com clareza. Não afirme que executou ações externas ou criou arquivos quando isso não aconteceu."
 
     suspend fun sendMessage(apiKey: String, model: String, history: List<ChatTurn>, systemPrompt: String = SYSTEM_PROMPT, baseUrl: String = DEFAULT_BASE_URL, timeoutMs: Long = ModelFallback.ATTEMPT_TIMEOUT_MS): String =
+        sendWithTools(apiKey, model, history, systemPrompt, baseUrl, timeoutMs, useTools = false).text
+
+    /** Modelos que já recusaram tools: não insistir, usa o parser de texto. */
+    private val noToolsModels = mutableSetOf<String>()
+
+    private fun toolDefinitions(): JSONArray {
+        fun tool(name: String, desc: String, param: String, paramDesc: String) = JSONObject()
+            .put("type", "function")
+            .put("function", JSONObject()
+                .put("name", name)
+                .put("description", desc)
+                .put("parameters", JSONObject()
+                    .put("type", "object")
+                    .put("properties", JSONObject().put(param, JSONObject()
+                        .put("type", "string").put("description", paramDesc)))
+                    .put("required", JSONArray().put(param))))
+        return JSONArray()
+            .put(tool("navegar", "Lê uma página https para pesquisar. Leitura, sem aprovação.", "url", "URL https completa"))
+            .put(tool("terminal", "Executa comando no Termux. Pede aprovação do usuário.", "command", "Comando de terminal"))
+            .put(tool("lembrar", "Salva fato duradouro sobre o usuário na memória. Pede aprovação.", "fact", "Fato a lembrar, sem senhas"))
+    }
+
+    /** Argumentos JSON da ferramenta -> ação interna (testável sem Android). */
+    internal fun actionFromToolCall(name: String, argumentsJson: String): Action? {
+        fun field(vararg keys: String): String? {
+            for (k in keys) {
+                val m = Regex("\"" + k + "\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"")
+                    .find(argumentsJson) ?: continue
+                return m.groupValues[1]
+                    .replace("\\\"", "\"").replace("\\\\", "\\")
+                    .replace("\\n", "\n").trim().ifBlank { null }
+            }
+            return null
+        }
+        return when (name.lowercase()) {
+            "navegar", "web_search", "search_web", "pesquisar_web" -> {
+                val url = field("url")
+                val query = field("query", "q", "consulta")
+                when {
+                    url != null && url.startsWith("https://", true) ->
+                        Action("navegar", "https://" + url.substring(8))
+                    query != null -> Action("navegar",
+                        "https://html.duckduckgo.com/html/?q=" +
+                            java.net.URLEncoder.encode(query, "UTF-8"))
+                    else -> null
+                }
+            }
+            "terminal" -> field("command", "comando")?.let { Action("terminal", it) }
+            "lembrar", "save_memory" -> field("fact", "content", "fato")?.let { Action("lembrar", it) }
+            else -> null
+        }
+    }
+
+    suspend fun sendWithTools(apiKey: String, model: String, history: List<ChatTurn>, systemPrompt: String = SYSTEM_PROMPT, baseUrl: String = DEFAULT_BASE_URL, timeoutMs: Long = ModelFallback.ATTEMPT_TIMEOUT_MS, useTools: Boolean = true): ModelReply =
         coroutineScope {
             currentCoroutineContext().ensureActive()
             val messages = JSONArray().apply {
@@ -39,10 +96,13 @@ object OpenRouterClient {
                     }
                 }
             }
-            val body = JSONObject()
+            val withTools = useTools && model !in noToolsModels
+            fun makeBody(tools: Boolean) = JSONObject()
                 .put("model", model)
                 .put("messages", messages)
                 .put("temperature", 0.7)
+                .apply { if (tools) put("tools", toolDefinitions()) }
+            val body = makeBody(withTools)
             // Sem retry interno: quem reage é o fallback. A tentativa tem teto
             // e é cancelável de verdade: no timeout ou no botão Parar, a
             // conexão é derrubada (disconnect) em vez de esperar o socket.
@@ -51,7 +111,27 @@ object OpenRouterClient {
                 requestOnce(apiKey, body, "$baseUrl/chat/completions", connectionRef)
             }
             try {
-                withTimeout(timeoutMs.coerceAtLeast(1_000L)) { deferred.await() }
+                try {
+                    withTimeout(timeoutMs.coerceAtLeast(1_000L)) { deferred.await() }
+                } catch (e: ProviderException) {
+                    // Provedor/modelo sem suporte a tools: marca e repete o
+                    // mesmo pedido sem tools (parser de texto assume).
+                    val msg = (e.message ?: "").lowercase()
+                    if (withTools && e.httpCode == 400 &&
+                        listOf("tool", "function").any { it in msg }) {
+                        noToolsModels.add(model)
+                        val retryRef = java.util.concurrent.atomic.AtomicReference<HttpURLConnection?>()
+                        val retry = async(Dispatchers.IO) {
+                            requestOnce(apiKey, makeBody(false), "$baseUrl/chat/completions", retryRef)
+                        }
+                        try {
+                            withTimeout(timeoutMs.coerceAtLeast(1_000L)) { retry.await() }
+                        } catch (t: TimeoutCancellationException) {
+                            retryRef.get()?.disconnect()
+                            throw t
+                        }
+                    } else throw e
+                }
             } catch (e: TimeoutCancellationException) {
                 connectionRef.get()?.disconnect()
                 if (!currentCoroutineContext().isActive) throw CancellationException()
@@ -77,7 +157,7 @@ object OpenRouterClient {
             val connectionRef = java.util.concurrent.atomic.AtomicReference<HttpURLConnection?>()
             async(Dispatchers.IO) {
                 requestOnce(apiKey, body, "$baseUrl/chat/completions", connectionRef)
-            }.await()
+            }.await().text
         }
 
     /**
@@ -98,7 +178,7 @@ object OpenRouterClient {
     private fun requestOnce(
         apiKey: String, body: JSONObject, url: String,
         connectionRef: java.util.concurrent.atomic.AtomicReference<HttpURLConnection?>? = null
-    ): String {
+    ): ModelReply {
         val model = body.optString("model")
         val connection = (URL(url).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
@@ -156,15 +236,22 @@ object OpenRouterClient {
                 else -> ""
             }
             val normalized = normalizeThoughts(content)
-            // 200 sem texto é falha do modelo, não resposta: lança para o fallback
-            // tentar outro modelo em vez de mostrar um balão vazio.
-            if (normalized.isBlank() || normalized == "<thought></thought>") {
+            // Function calling nativo: chamada estruturada, separada do texto.
+            val toolCall = message?.optJSONArray("tool_calls")?.optJSONObject(0)
+                ?.optJSONObject("function")
+            val action = toolCall?.let {
+                actionFromToolCall(it.optString("name"), it.optString("arguments"))
+            }
+            // 200 sem texto e sem ferramenta é falha do modelo: lança para o
+            // fallback tentar outro em vez de mostrar um balão vazio.
+            if (action == null &&
+                (normalized.isBlank() || normalized == "<thought></thought>")) {
                 throw ProviderException(
                     code, ProviderException.Kind.EMPTY, null,
                     "O provedor retornou erro: resposta vazia (HTTP $code) do modelo $model."
                 )
             }
-            normalized
+            ModelReply(normalized, action)
             } catch (e: ProviderException) {
                 throw e
             } catch (e: java.net.SocketTimeoutException) {
