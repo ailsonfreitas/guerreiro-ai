@@ -12,8 +12,8 @@ android {
         applicationId = "br.com.guerreiroai.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 42
-        versionName = "1.0.14"
+        versionCode = 43
+        versionName = "1.0.15"
     }
 
     buildFeatures {
@@ -79,4 +79,5 @@ dependencies {
 
     debugImplementation("androidx.compose.ui:ui-tooling")
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
 }

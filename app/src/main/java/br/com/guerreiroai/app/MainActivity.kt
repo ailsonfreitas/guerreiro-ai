@@ -305,6 +305,50 @@ private fun GuerreiroApp() {
         }
         messages.add(UiMessage("user", text, savedImage))
         persist()
+        // Motor OpenCode ligado: quem pensa é o servidor; o app é a tela.
+        if (OpenCode.enabled(context)) {
+            if (!OpenCode.hasPassword(context)) {
+                messages.add(UiMessage("assistant",
+                    "O motor OpenCode está ligado, mas falta a senha. Abra Configurações > Motor OpenCode e digite a senha do servidor."))
+                persist()
+                return
+            }
+            busy = true
+            val app = context.applicationContext
+            val memory = MemoryVault.memoryText(context)
+            val systemPrompt = currentAgent.instruction +
+                (if (memory.isNotBlank()) "\n\nMemória permanente do usuário:\n$memory" else "") +
+                Profile.name(app).let { if (it.isBlank()) "" else "\nChame o usuário de $it." } +
+                "\nResponda em português simples."
+            WorkService.start(app)
+            Agente.job = Agente.scope.launch {
+                try {
+                    val (reply, _) = OpenCode.send(app, currentId, text, systemPrompt)
+                    reply.tools.forEach { tool ->
+                        messages.add(UiMessage("action", "", actionType = tool.type,
+                            actionValue = tool.value, actionStatus = tool.status,
+                            actionResult = tool.result))
+                    }
+                    if (reply.text.isNotBlank()) {
+                        messages.add(UiMessage("assistant", reply.text))
+                        Voice.speak(app, reply.text)
+                    } else if (reply.tools.isEmpty()) {
+                        messages.add(UiMessage("assistant", "O motor não respondeu nada. Tente de novo."))
+                    }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    messages.add(UiMessage("assistant", "Tarefa interrompida."))
+                } catch (e: Exception) {
+                    messages.add(UiMessage("assistant",
+                        "Não consegui concluir: " + (e.message ?: "erro ao falar com o motor")))
+                } finally {
+                    persist()
+                    Agente.status.value = "GUERREIRO está trabalhando..."
+                    busy = false
+                    WorkService.stop(app)
+                }
+            }
+            return
+        }
         val key = Providers.key(context)
         if (key.isNullOrBlank()) {
             messages.add(UiMessage("assistant", "Antes de conversar, abra Configurações e salve a chave do provedor escolhido."))

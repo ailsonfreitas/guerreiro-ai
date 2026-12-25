@@ -51,6 +51,7 @@ internal fun SettingsScreen(
             Text("Configurações", color = TextMain, fontSize = 23.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 10.dp))
             Text("Toque em um item para abrir", color = TextMuted, fontSize = 13.sp)
         }
+        item { OpenCodeCard() }
         item { ProvidersCard { onKeyStateChanged(it) } }
         item {
             MemoryCard()
@@ -361,5 +362,89 @@ private fun RowSwitch(auto: Boolean, onChange: (Boolean) -> Unit) {
     ) {
         Text("Modelo automático grátis", color = TextMain, modifier = Modifier.weight(1f))
         Switch(checked = auto, onCheckedChange = onChange)
+    }
+}
+
+@Composable
+private fun OpenCodeCard() {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = rememberCoroutineScope()
+    var address by remember { mutableStateOf(OpenCode.url(context)) }
+    var password by remember { mutableStateOf("") }
+    var hasPassword by remember { mutableStateOf(OpenCode.hasPassword(context)) }
+    var enabled by remember { mutableStateOf(OpenCode.enabled(context)) }
+    var status by remember { mutableStateOf("") }
+    var testing by remember { mutableStateOf(false) }
+    SettingsCard(
+        title = "⚙️ Motor OpenCode" + if (enabled) " ✓ ligado" else "",
+        subtitle = "O motor que pensa e troca de modelo sozinho, rodando no servidor. " +
+            "Digite a mesma senha que você colocou no servidor, teste a conexão e ligue o interruptor. " +
+            "Desligado, o app usa o motor atual, igual a antes."
+    ) {
+        androidx.compose.material3.OutlinedTextField(
+            address, { address = it }, Modifier.fillMaxWidth(), singleLine = true,
+            label = { Text("Endereço do servidor") },
+            textStyle = TextStyle(color = TextMain)
+        )
+        if (hasPassword) Text("✓ Senha do motor salva neste aparelho.", color = Neon, fontSize = 13.sp)
+        else Text("Nenhuma senha salva ainda.", color = TextMuted, fontSize = 13.sp)
+        androidx.compose.material3.OutlinedTextField(
+            password, { password = it }, Modifier.fillMaxWidth(), singleLine = true,
+            label = { Text("Senha do motor") },
+            visualTransformation = PasswordVisualTransformation(),
+            textStyle = TextStyle(color = TextMain)
+        )
+        Button({
+            try {
+                OpenCode.setUrl(context, address)
+                address = OpenCode.url(context)
+                if (password.isNotBlank()) {
+                    OpenCode.savePassword(context, password)
+                    hasPassword = OpenCode.hasPassword(context)
+                    password = ""
+                }
+                status = if (hasPassword) "Endereço e senha salvos. Agora teste a conexão."
+                else "Endereço salvo. Falta digitar a senha do servidor."
+            } catch (e: Exception) {
+                status = e.message ?: "Não consegui salvar. Tente de novo."
+            }
+        }, modifier = Modifier.fillMaxWidth()) { Text("Salvar endereço e senha") }
+        OutlinedButton({
+            OpenCode.setUrl(context, address)
+            address = OpenCode.url(context)
+            val pass = password.ifBlank { OpenCode.password(context).orEmpty() }
+            if (pass.isBlank()) {
+                status = "Digite a senha do servidor antes de testar."
+            } else {
+                testing = true
+                status = "Testando... no plano grátis o motor pode demorar para acordar."
+                scope.launch {
+                    status = try {
+                        OpenCode.testConnection(address, pass)
+                    } catch (e: Exception) {
+                        e.message ?: "Não consegui falar com o motor."
+                    }
+                    testing = false
+                }
+            }
+        }, enabled = !testing, modifier = Modifier.fillMaxWidth(),
+            border = androidx.compose.foundation.BorderStroke(1.dp, Border)) {
+            Text(if (testing) "Testando..." else "Testar conexão", color = Neon)
+        }
+        androidx.compose.foundation.layout.Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
+        ) {
+            Text("Usar OpenCode como motor", color = TextMain, modifier = Modifier.weight(1f))
+            Switch(checked = enabled, onCheckedChange = { value ->
+                OpenCode.setEnabled(context, value)
+                enabled = value
+                status = if (value) {
+                    if (hasPassword) "Motor OpenCode ligado. Mande uma mensagem no chat."
+                    else "Ligado, mas falta a senha: digite e salve acima."
+                } else "Motor OpenCode desligado. Voltou o motor atual."
+            })
+        }
+        if (status.isNotBlank()) Text(status, color = TextMuted, fontSize = 12.sp, lineHeight = 18.sp)
     }
 }

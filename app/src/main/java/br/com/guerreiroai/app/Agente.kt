@@ -107,7 +107,8 @@ object Agente {
     fun actionLabel(type: String, running: Boolean = false): String = when (type) {
         "navegar" -> if (running) "Pesquisando 🔍" else "Pesquisado 🔍"
         "terminal" -> "Terminal ⏣"
-        else -> "Memória 🧠"
+        "lembrar" -> "Memória 🧠"
+        else -> "Ferramenta 🛠"
     }
 
     /**
