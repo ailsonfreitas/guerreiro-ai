@@ -40,7 +40,8 @@ jobs:
       - name: Rodar testes
         env:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-        run: gradle --no-daemon testDebugUnitTest
+        run: |
+          gradle --no-daemon testDebugUnitTest || { echo "=== RELATORIO DE TESTES ==="; grep -rh -A3 "<failure" app/build/test-results/ 2>/dev/null | head -60; echo "=== FIM ==="; exit 1; }
       - name: Compilar APK
         env:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
