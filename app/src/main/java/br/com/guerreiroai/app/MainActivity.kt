@@ -907,7 +907,29 @@ private fun MessageBubble(message: UiMessage) {
                 )
                 Spacer(Modifier.height(6.dp))
             }
-            Text(message.text, color = TextMain, fontSize = 14.sp, lineHeight = 21.sp)
+            val thoughtMatch = Regex("(?s)<thought>(.*?)</thought>").find(message.text)
+            if (thoughtMatch != null) {
+                var showThought by remember { mutableStateOf(false) }
+                TextButton(onClick = { showThought = !showThought }) {
+                    Text(
+                        "Pensamento " + if (showThought) "▲" else "▼",
+                        color = TextMuted, fontSize = 12.sp
+                    )
+                }
+                if (showThought) {
+                    Text(
+                        thoughtMatch.groupValues[1].trim(),
+                        color = TextMuted, fontSize = 12.sp, lineHeight = 18.sp
+                    )
+                    Spacer(Modifier.height(8.dp))
+                }
+                Text(
+                    message.text.replace(thoughtMatch.value, "").trim(),
+                    color = TextMain, fontSize = 14.sp, lineHeight = 21.sp
+                )
+            } else {
+                Text(message.text, color = TextMain, fontSize = 14.sp, lineHeight = 21.sp)
+            }
         }
     }
 }
