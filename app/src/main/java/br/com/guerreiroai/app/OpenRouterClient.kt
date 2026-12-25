@@ -214,7 +214,7 @@ object OpenRouterClient {
                         402 -> "Saldo ou limite da conta insuficiente no provedor (402). Troque de provedor ou aguarde a cota renovar.$suffix"
                         403 -> "Acesso negado pelo provedor (403). A chave pode não ter permissão para o modelo $model.$suffix"
                         404 -> "Modelo não encontrado no provedor (404): $model. Escolha outro modelo.$suffix"
-                        429 -> "Limite de solicitações atingido (429). Tente novamente mais tarde ou troque de modelo.$suffix"
+                        429 -> "Limite da sua conta no provedor atingido (429). Adicione a chave de outro provedor grátis em Configurações ou tente novamente mais tarde.$suffix"
                         503 -> "O provedor está sobrecarregado agora (503). Tente de novo em alguns segundos ou troque o modelo na setinha do topo.$suffix"
                         else -> "O provedor retornou erro HTTP $code.$suffix"
                     }

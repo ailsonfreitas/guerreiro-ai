@@ -322,7 +322,7 @@ private fun GuerreiroApp() {
         WorkService.start(app)
         Agente.job = Agente.scope.launch {
             // Modelos que já falharam nesta tarefa não são tentados de novo a cada etapa.
-            val failedAttempts = mutableSetOf<Pair<String, String>>()
+            val failedAttempts = mutableSetOf<String>()
             // Orçamento global da tarefa: não reinicia na troca de modelo.
             val taskStart = System.currentTimeMillis()
             fun globalRemainingMs(): Long =
@@ -463,11 +463,12 @@ private fun GuerreiroApp() {
                                     model.removePrefix("models/"), ignoreCase = true
                                 )
                             }
-                        if (principalValid) chain.add(Triple(provider, model, key))
                         if (Providers.autoFree(app)) {
+                            // Ordem da cadeia validada manda (no Gemini, lite
+                            // antes de flash); principal entra só se faltar.
                             ModelFallback.validatedChain(provider, Providers.knownModels(app, provider))
-                                .filter { it != model }
                                 .forEach { chain.add(Triple(provider, it, key)) }
+                            if (principalValid) chain.add(Triple(provider, model, key))
                             Providers.all.filter { it.id != provider.id }.forEach { other ->
                                 val otherKey = Providers.keyFor(app, other)
                                 if (!otherKey.isNullOrBlank()) {
@@ -475,13 +476,25 @@ private fun GuerreiroApp() {
                                         .forEach { chain.add(Triple(other, it, otherKey)) }
                                 }
                             }
+                        } else if (principalValid) {
+                            chain.add(Triple(provider, model, key))
                         }
-                        val candidates = chain
-                            .distinctBy { it.first.id to it.second }
-                            .filter { (it.first.id to it.second) !in failedAttempts }
-                            .filter { !ModelFallback.inCooldown(app, it.first.id, it.second) }
-                            .ifEmpty { chain.distinctBy { it.first.id to it.second }.take(1) }
-                            .take(ModelFallback.MAX_MODELS_PER_MESSAGE)
+                        val distinctChain = chain
+                            .distinctBy { ModelFallback.modelKey(it.first.id, it.second) }
+                        val candidates = if (!Providers.autoFree(app)) {
+                            distinctChain.take(1)
+                        } else {
+                            // Cooldown de 429 impede reuso imediato: modelo de
+                            // molho (ou já falhado nesta tarefa) não é tentado
+                            // de novo, nem pelo alias com prefixo models/.
+                            distinctChain
+                                .filter { ModelFallback.modelKey(it.first.id, it.second) !in failedAttempts }
+                                .filter { !ModelFallback.inCooldown(app, it.first.id, it.second) }
+                                .take(ModelFallback.MAX_MODELS_PER_MESSAGE)
+                        }
+                        if (candidates.isEmpty()) throw ProviderException(
+                            429, ProviderException.Kind.HTTP, null,
+                            ModelFallback.accountLimitMessage(provider.name))
                         Agente.status.value = "Pensando..."
                         val stepStart = System.currentTimeMillis()
                         var result: ModelReply? = null
@@ -521,7 +534,7 @@ private fun GuerreiroApp() {
                                         FallbackAction.RETRY_SAME -> retriedSame = true
                                         FallbackAction.SWITCH -> {
                                             ModelFallback.markCooldown(app, attemptProvider.id, attemptModel, e)
-                                            failedAttempts.add(attemptProvider.id to attemptModel)
+                                            failedAttempts.add(ModelFallback.modelKey(attemptProvider.id, attemptModel))
                                             break
                                         }
                                         FallbackAction.STOP -> throw e
@@ -593,7 +606,10 @@ private fun GuerreiroApp() {
             } catch (e: kotlinx.coroutines.CancellationException) {
                 messages.add(UiMessage("assistant", "Tarefa interrompida."))
             } catch (e: Exception) {
-                messages.add(UiMessage("assistant", "Não consegui concluir: ${e.message ?: "erro de conexão"}"))
+                val finalText = if (e is ProviderException && e.httpCode == 429)
+                    ModelFallback.accountLimitMessage(provider.name)
+                else "Não consegui concluir: ${e.message ?: "erro de conexão"}"
+                messages.add(UiMessage("assistant", finalText))
             } finally {
                 persist()
                 Agente.status.value = "GUERREIRO está trabalhando..."

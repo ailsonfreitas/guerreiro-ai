@@ -92,3 +92,41 @@ class ValidatedChainTest {
         assertEquals(0L, ModelFallback.attemptTimeoutMs(200_000L))
     }
 }
+
+class GeminiChainTest {
+    private val gemini = Providers.all.first { it.id == "gemini" }
+
+    @Test
+    fun `gemini automatico nunca inclui pro e lite vem antes de flash`() {
+        val known = listOf(
+            "models/gemini-pro-latest",
+            "models/gemini-2.5-pro",
+            "models/gemini-flash-latest",
+            "models/gemini-2.5-flash",
+            "models/gemini-2.5-flash-lite",
+            "models/gemini-flash-lite-latest"
+        )
+        val chain = ModelFallback.validatedChain(gemini, known)
+        assertTrue(chain.none { it.contains("pro") })
+        assertTrue(chain.all { it.contains("flash") || it.contains("lite") })
+        assertTrue(chain.first().contains("lite"))
+        assertTrue(chain.indexOfFirst { it.contains("lite") } <
+            chain.indexOfFirst { it.contains("flash") && !it.contains("lite") })
+    }
+
+    @Test
+    fun `alias com prefixo models e o mesmo modelo no cooldown`() {
+        assertEquals(
+            ModelFallback.modelKey("gemini", "gemini-flash-latest"),
+            ModelFallback.modelKey("gemini", "models/gemini-flash-latest")
+        )
+    }
+
+    @Test
+    fun `mensagem de limite aponta conta e outro provedor`() {
+        val msg = ModelFallback.accountLimitMessage("Google Gemini")
+        assertTrue(msg.contains("conta"))
+        assertTrue(msg.contains("outro provedor grátis"))
+        assertTrue(msg.contains("Configurações"))
+    }
+}

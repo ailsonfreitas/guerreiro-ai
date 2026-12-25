@@ -68,14 +68,38 @@ object ModelFallback {
      * sequência). Sem lista conhecida, só o principal curado. Compara
      * ignorando o prefixo models/ do Gemini e devolve o nome exato da lista.
      */
+    /** Gemini automático: só flash/lite da lista da chave, nunca "pro"
+     *  (pesado e com limite menor no grátis); lite vem antes de flash. */
+    fun isGeminiAutoModel(modelId: String): Boolean {
+        val id = modelId.removePrefix("models/").lowercase()
+        if (!isChatModel(id)) return false
+        if (Regex("(^|[-_/])pro([-_/]|$)").containsMatchIn(id)) return false
+        return id.contains("flash") || id.contains("lite")
+    }
+
+    private fun geminiAutoOrder(models: List<String>): List<String> =
+        models.filter { isGeminiAutoModel(it) }
+            .distinctBy { it.removePrefix("models/").lowercase() }
+            .sortedWith(compareBy(
+                { if (it.contains("lite", true)) 0 else 1 },
+                { if (it.contains("latest", true)) 0 else 1 }
+            ))
+
     fun validatedChain(provider: Provider, known: List<String>): List<String> {
         if (known.isEmpty()) return chain(provider, known).take(1)
+        if (provider.id == "gemini") {
+            return geminiAutoOrder(known).take(MAX_MODELS_PER_MESSAGE)
+                .ifEmpty { chain(provider, known).take(1) }
+        }
         fun norm(id: String) = id.removePrefix("models/").lowercase()
         val byNorm = known.associateBy { norm(it) }
         val wanted = chain(provider, known) +
             known.filter {
+                // "mini" como palavra, não substring: "gemini" contém "mini"
+                // e isso deixava modelo pro entrar na cadeia.
                 isChatModel(it) && (it.contains("flash", true) || it.contains("lite", true) ||
-                    it.contains("mini", true) || Providers.isFree(it))
+                    Regex("(^|[-_/])mini([-_/]|$)").containsMatchIn(it.lowercase()) ||
+                    Providers.isFree(it))
             }
         return wanted.mapNotNull { byNorm[norm(it)] }
             .filter { isChatModel(it) }
@@ -84,18 +108,30 @@ object ModelFallback {
             .ifEmpty { chain(provider, known).take(1) }
     }
 
+    /** Identidade normalizada: "gemini-flash-latest" e
+     *  "models/gemini-flash-latest" são o mesmo modelo (cooldown e
+     *  tentativas não podem tratar como dois). */
+    fun modelKey(providerId: String, model: String): String =
+        providerId + ":" + model.removePrefix("models/").lowercase()
+
+    /** Mensagem final quando o limite (429) esgota os modelos. */
+    fun accountLimitMessage(providerName: String): String =
+        "Limite da sua conta no provedor $providerName atingido (429). " +
+            "Trocar de modelo no mesmo provedor não resolve: adicione a chave de " +
+            "outro provedor grátis em Configurações ou tente novamente mais tarde."
+
     fun chain(provider: Provider, known: List<String>): List<String> {
         val curated = chains[provider.id] ?: listOf(provider.model)
         val extra = when (provider.id) {
             "openrouter" -> known.filter { Providers.isFree(it) && isChatModel(it) }.take(3)
             // Gemini: os nomes válidos vêm da lista da própria chave
             // (com prefixo models/), nunca de nome chutado no código.
-            "gemini" -> known.filter {
-                isChatModel(it) && (it.contains("flash", true) || it.contains("lite", true))
-            }.take(3)
+            "gemini" -> geminiAutoOrder(known).take(3)
             else -> emptyList()
         }
-        return (curated + extra).filter { isChatModel(it) }.distinct()
+        val all = (curated + extra).filter { isChatModel(it) }
+            .distinctBy { it.removePrefix("models/").lowercase() }
+        return if (provider.id == "gemini" && extra.isNotEmpty()) geminiAutoOrder(all) else all
     }
 
     /**
@@ -128,7 +164,7 @@ object ModelFallback {
     }
 
     private fun prefs(c: Context) = c.getSharedPreferences("guerreiro_cooldown", Context.MODE_PRIVATE)
-    private fun key(providerId: String, model: String) = "$providerId:$model"
+    private fun key(providerId: String, model: String) = modelKey(providerId, model)
 
     fun markCooldown(c: Context, providerId: String, model: String, error: ProviderException) {
         prefs(c).edit()
