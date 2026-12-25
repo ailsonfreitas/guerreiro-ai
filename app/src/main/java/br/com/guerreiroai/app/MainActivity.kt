@@ -402,7 +402,9 @@ private fun GuerreiroApp() {
                             // modelos leves conhecidos da lista da própria chave.
                             val fallbackHere = freeHere.ifEmpty {
                                 Providers.knownModels(app, provider)
-                                    .filter { it.contains("flash", true) || it.contains("lite", true) || it.contains("mini", true) }
+                                    .filter { (it.contains("flash", true) || it.contains("lite", true) || it.contains("mini", true)) &&
+                                        !listOf("tts", "image", "audio", "embedding", "live", "imagen", "veo")
+                                            .any { bad -> it.contains(bad, true) } }
                             }
                             fallbackHere
                                 .filter { it != model }
@@ -450,7 +452,9 @@ private fun GuerreiroApp() {
                                     exact.contains("saldo ou limite") ||
                                     exact.contains("sem conexão", ignoreCase = true) ||
                                     exact.contains("resposta vazia") ||
-                                    exact.contains("Modelo não encontrado")
+                                    exact.contains("Modelo não encontrado") ||
+                                    exact.contains("recusou o pedido") ||
+                                    exact.contains("timeout", ignoreCase = true)
                                 if (!switchable) throw e
                             }
                         }
