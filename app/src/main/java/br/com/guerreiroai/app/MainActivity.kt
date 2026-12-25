@@ -397,7 +397,14 @@ private fun GuerreiroApp() {
                         val attempts = mutableListOf<Triple<Provider, String, String>>()
                         attempts.add(Triple(provider, model, key))
                         if (Providers.autoFree(app)) {
-                            Providers.freeModels(app, provider)
+                            val freeHere = Providers.freeModels(app, provider)
+                            // Sem modelo marcado grátis (ex.: Gemini), usa os
+                            // modelos leves conhecidos da lista da própria chave.
+                            val fallbackHere = freeHere.ifEmpty {
+                                Providers.knownModels(app, provider)
+                                    .filter { it.contains("flash", true) || it.contains("lite", true) || it.contains("mini", true) }
+                            }
+                            fallbackHere
                                 .filter { it != model }
                                 .forEach { attempts.add(Triple(provider, it, key)) }
                             Providers.all.filter { it.id != provider.id }.forEach { other ->
@@ -442,7 +449,8 @@ private fun GuerreiroApp() {
                                     exact.contains("Chave do provedor inválida") ||
                                     exact.contains("saldo ou limite") ||
                                     exact.contains("sem conexão", ignoreCase = true) ||
-                                    exact.contains("resposta vazia")
+                                    exact.contains("resposta vazia") ||
+                                    exact.contains("Modelo não encontrado")
                                 if (!switchable) throw e
                             }
                         }

@@ -14,7 +14,7 @@ object Providers {
     val all = listOf(
         Provider("openrouter", "OpenRouter", "https://openrouter.ai/api/v1", "openrouter/free", "https://openrouter.ai/keys"),
         Provider("groq", "Groq", "https://api.groq.com/openai/v1", "openai/gpt-oss-20b", "https://console.groq.com/keys"),
-        Provider("gemini", "Google Gemini", "https://generativelanguage.googleapis.com/v1beta/openai", "gemini-2.0-flash", "https://aistudio.google.com/apikey"),
+        Provider("gemini", "Google Gemini", "https://generativelanguage.googleapis.com/v1beta/openai", "gemini-flash-latest", "https://aistudio.google.com/apikey"),
         Provider("nvidia", "NVIDIA NIM", "https://integrate.api.nvidia.com/v1", "google/gemma-3-12b-it", "https://build.nvidia.com"),
         Provider("sambanova", "SambaNova", "https://api.sambanova.ai/v1", "gpt-oss-120b", "https://cloud.sambanova.ai"),
         Provider("cohere", "Cohere", "https://api.cohere.ai/compatibility/v1", "command-a-03-2025", "https://dashboard.cohere.com/api-keys"),
