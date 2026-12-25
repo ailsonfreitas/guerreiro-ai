@@ -58,7 +58,7 @@ object TermuxRunner {
             )
             val intent = Intent().apply {
                 component = ComponentName(PACKAGE, "com.termux.app.RunCommandService")
-                action = "com.termux.RUN_COMMAND"
+                setAction("com.termux.RUN_COMMAND")
                 putExtra("com.termux.RUN_COMMAND_PATH", "/data/data/com.termux/files/usr/bin/bash")
                 putExtra("com.termux.RUN_COMMAND_ARGUMENTS", arrayOf("-c", command))
                 putExtra("com.termux.RUN_COMMAND_WORKDIR", "/data/data/com.termux/files/home")

@@ -230,10 +230,12 @@ private fun GuerreiroApp() {
     }
 
     fun sendText(raw: String) {
-        val text = raw.trim()
+        val image = pendingImage
+        val text = raw.trim().ifBlank { if (image != null) "Descreva esta imagem." else "" }
         if (text.isEmpty() || busy) return
+        pendingImage = null
         input = ""
-        messages.add(UiMessage("user", text))
+        messages.add(UiMessage("user", text, image))
         persist()
         val key = SecureKeyStore.read(context)
         if (key.isNullOrBlank()) {
@@ -243,7 +245,22 @@ private fun GuerreiroApp() {
         }
         busy = true
         val model = if (autoModel) "openrouter/free" else manualModel.trim().ifBlank { "openrouter/free" }
-        val history = messages.takeLast(20).map { ChatTurn(it.role, it.text) }
+        val history = messages.takeLast(20).map { msg ->
+            val dataUrl = msg.imageUri?.let { uri ->
+                try {
+                    val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    val type = context.contentResolver.getType(uri) ?: "image/jpeg"
+                    bytes?.let { "data:$type;base64," + Base64.encodeToString(it, Base64.NO_WRAP) }
+                } catch (e: Exception) { null }
+            }
+            ChatTurn(msg.role, msg.text, dataUrl)
+        }
+        val memory = MemoryVault.memoryText(context)
+        val systemPrompt = currentAgent.instruction +
+            (if (memory.isNotBlank()) "\n\nMemória permanente do usuário (nota Memoria.md):\n$memory" else "") +
+            "\n\nVocê pode executar comandos no terminal Termux do celular. " +
+            "Quando um comando for necessário, responda SOMENTE com um bloco ```terminal\n<comando>\n``` e nada mais. " +
+            "O usuário confirma antes de executar e você recebe a saída em seguida."
         scope.launch {
             try {
                 val reply = try {
